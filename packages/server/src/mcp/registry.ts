@@ -1,0 +1,190 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ToolRisk } from '@by-assistant/shared';
+import { WORKSPACE_ROOT } from '../env.js';
+
+export interface McpServerDefinition {
+  id: string;
+  label: string;
+  description: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  requiredEnvVars: string[];
+  /**
+   * Optional alternative groups where at least one group must be satisfied
+   * (e.g. PAT token OR Basic auth username+password).
+   */
+  authEnvAlternatives?: string[][];
+  readTools: string[];
+  writeTools: string[];
+  defaultRisk: ToolRisk;
+}
+
+function resolveBuiltinMcpLaunch(subDir: string): { command: string; args: string[] } {
+  const distEntry = path.join(
+    WORKSPACE_ROOT,
+    'packages',
+    'mcp-servers',
+    'dist',
+    subDir,
+    'index.js',
+  );
+  if (fs.existsSync(distEntry)) {
+    return { command: process.execPath, args: [distEntry] };
+  }
+  const srcEntry = path.join(
+    WORKSPACE_ROOT,
+    'packages',
+    'mcp-servers',
+    'src',
+    subDir,
+    'index.ts',
+  );
+  const tsxBin = path.join(WORKSPACE_ROOT, 'node_modules', '.bin', 'tsx');
+  if (fs.existsSync(tsxBin)) {
+    return { command: tsxBin, args: [srcEntry] };
+  }
+  return { command: 'npx', args: ['tsx', srcEntry] };
+}
+
+export function getMissingEnvVars(def: McpServerDefinition): string[] {
+  const missing: string[] = [];
+  for (const v of def.requiredEnvVars) {
+    if (!(process.env[v] ?? '').trim()) {
+      missing.push(v);
+    }
+  }
+  if (def.authEnvAlternatives && def.authEnvAlternatives.length > 0) {
+    const anySatisfied = def.authEnvAlternatives.some((group) =>
+      group.every((v) => Boolean((process.env[v] ?? '').trim())),
+    );
+    if (!anySatisfied) {
+      missing.push(
+        def.authEnvAlternatives.map((g) => g.join(' + ')).join(' VEYA '),
+      );
+    }
+  }
+  return missing;
+}
+
+export function loadMcpRegistry(): McpServerDefinition[] {
+  const builtin: McpServerDefinition[] = [
+    {
+      id: 'filesystem',
+      label: 'Lokal Dosya Sistemi',
+      description: 'Lokal dizin ve dosyalarda okuma, arama, yazma ve düzenleme.',
+      ...resolveBuiltinMcpLaunch('filesystem'),
+      requiredEnvVars: [],
+      readTools: ['list_directory', 'read_file', 'search_files', 'grep_content'],
+      writeTools: ['write_file', 'edit_file'],
+      defaultRisk: 'write',
+    },
+    {
+      id: 'jira',
+      label: 'On-Prem Jira',
+      description:
+        'Jira Server/DC kartları, takım filtresi ticketları, kart açma ve yorum ekleme.',
+      ...resolveBuiltinMcpLaunch('jira'),
+      requiredEnvVars: ['JIRA_BASE_URL'],
+      authEnvAlternatives: [['JIRA_API_TOKEN'], ['JIRA_USERNAME', 'JIRA_PASSWORD']],
+      readTools: [
+        'get_my_issues',
+        'get_team_tickets',
+        'search_issues',
+        'get_issue',
+        'list_projects',
+      ],
+      writeTools: ['create_issue', 'add_comment'],
+      defaultRisk: 'write',
+    },
+    {
+      id: 'confluence',
+      label: 'On-Prem Confluence',
+      description: 'Confluence dokümanlarında CQL/metin araması ve sayfa okuma.',
+      ...resolveBuiltinMcpLaunch('confluence'),
+      requiredEnvVars: ['CONFLUENCE_BASE_URL'],
+      authEnvAlternatives: [
+        ['CONFLUENCE_API_TOKEN'],
+        ['CONFLUENCE_USERNAME', 'CONFLUENCE_PASSWORD'],
+      ],
+      readTools: ['search_pages', 'get_page', 'list_spaces', 'get_page_children'],
+      writeTools: [],
+      defaultRisk: 'read',
+    },
+    {
+      id: 'gitlab',
+      label: 'On-Prem GitLab & Git',
+      description:
+        'GitLab proje arama, dosya okuma, lokal dizine clone alma ve git komutları.',
+      ...resolveBuiltinMcpLaunch('gitlab'),
+      requiredEnvVars: ['GITLAB_BASE_URL', 'GITLAB_TOKEN'],
+      readTools: [
+        'search_projects',
+        'get_project',
+        'list_branches',
+        'get_repo_file',
+        'git_inspect',
+      ],
+      writeTools: ['clone_project', 'git_exec'],
+      defaultRisk: 'write',
+    },
+    {
+      id: 'opensearch',
+      label: 'On-Prem OpenSearch',
+      description: 'API Gateway log indexleri, mapping inceleme, log arama ve aggregation.',
+      ...resolveBuiltinMcpLaunch('opensearch'),
+      requiredEnvVars: ['OPENSEARCH_BASE_URL'],
+      readTools: ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs'],
+      writeTools: [],
+      defaultRisk: 'read',
+    },
+    {
+      id: 'influxdb',
+      label: 'On-Prem InfluxDB v1',
+      description: 'Salt okunur InfluxQL ile API Gateway metriklerini ve şemayı sorgulama.',
+      ...resolveBuiltinMcpLaunch('influxdb'),
+      requiredEnvVars: ['INFLUXDB_BASE_URL'],
+      readTools: ['list_databases', 'show_measurements', 'show_schema', 'query_metrics'],
+      writeTools: [],
+      defaultRisk: 'read',
+    },
+  ];
+
+  const customConfigPath = path.join(WORKSPACE_ROOT, 'mcp-servers.json');
+  if (fs.existsSync(customConfigPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(customConfigPath, 'utf8')) as {
+        servers?: Array<{
+          id: string;
+          label?: string;
+          description?: string;
+          command: string;
+          args?: string[];
+          env?: Record<string, string>;
+          readTools?: string[];
+          writeTools?: string[];
+        }>;
+      };
+      for (const s of raw.servers ?? []) {
+        if (!s.id || !s.command) continue;
+        builtin.push({
+          id: s.id,
+          label: s.label ?? s.id,
+          description: s.description ?? 'Harici özel MCP server',
+          command: s.command,
+          args: s.args ?? [],
+          env: s.env,
+          requiredEnvVars: [],
+          readTools: s.readTools ?? [],
+          writeTools: s.writeTools ?? [],
+          defaultRisk: 'write',
+        });
+      }
+    } catch (err) {
+      console.error('[MCP] mcp-servers.json okunamadı:', err);
+    }
+  }
+
+  return builtin;
+}

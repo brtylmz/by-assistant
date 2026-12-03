@@ -1,0 +1,40 @@
+import { createApp } from './app.js';
+import { getLiteLLMConfig, getServerPort } from './env.js';
+import { McpManager } from './mcp/manager.js';
+import { DataStore } from './store/dataStore.js';
+
+async function main() {
+  const litellmCfg = getLiteLLMConfig();
+  const dataStore = new DataStore(undefined, litellmCfg.defaultModel);
+  await dataStore.init();
+
+  const mcpManager = new McpManager();
+  await mcpManager.initAll();
+
+  const app = createApp({ dataStore, mcpManager });
+  const port = getServerPort();
+
+  const server = app.listen(port, '127.0.0.1', () => {
+    const servers = mcpManager.getServersInfo();
+    const readyCount = servers.filter((s) => s.status === 'connected').length;
+    console.log(`[by-assistant] Sunucu http://127.0.0.1:${port} adresinde çalışıyor.`);
+    console.log(
+      `[by-assistant] MCP Sunucuları: ${servers.length} bağlandı (${readyCount} tam yapılandırılmış).`,
+    );
+  });
+
+  const shutdown = async () => {
+    console.log('\n[by-assistant] Kapatılıyor...');
+    server.close();
+    await mcpManager.closeAll();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+main().catch((err) => {
+  console.error('[by-assistant] Başlatma hatası:', err);
+  process.exit(1);
+});

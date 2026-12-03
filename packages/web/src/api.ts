@@ -1,0 +1,213 @@
+import type {
+  AppSettings,
+  ChatStreamEvent,
+  Conversation,
+  ConversationSummary,
+  McpServerInfo,
+  NoteCategory,
+  UserNote,
+} from '@by-assistant/shared';
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      if (text) msg = text.slice(0, 200);
+    }
+    throw new Error(msg);
+  }
+  return text ? (JSON.parse(text) as T) : ({} as T);
+}
+
+export async function getModels(): Promise<{
+  models: string[];
+  source: 'litellm' | 'fallback';
+  configured: boolean;
+  defaultModel: string;
+}> {
+  return fetchJson('/api/models');
+}
+
+export async function getConversations(): Promise<ConversationSummary[]> {
+  const res = await fetchJson<{ conversations: ConversationSummary[] }>('/api/conversations');
+  return res.conversations;
+}
+
+export async function createConversation(title?: string): Promise<Conversation> {
+  const res = await fetchJson<{ conversation: Conversation }>('/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ title }),
+  });
+  return res.conversation;
+}
+
+export async function getConversation(id: string): Promise<Conversation> {
+  const res = await fetchJson<{ conversation: Conversation }>(
+    `/api/conversations/${encodeURIComponent(id)}`,
+  );
+  return res.conversation;
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  await fetchJson(`/api/conversations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function getSettings(): Promise<{
+  settings: AppSettings;
+  defaultSystemPrompt: string;
+}> {
+  return fetchJson('/api/settings');
+}
+
+export async function updateSettings(
+  patch: Partial<AppSettings> & { resetSystemPrompt?: boolean },
+): Promise<AppSettings> {
+  const res = await fetchJson<{ settings: AppSettings }>('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+  return res.settings;
+}
+
+export async function getNotes(): Promise<UserNote[]> {
+  const res = await fetchJson<{ notes: UserNote[] }>('/api/notes');
+  return res.notes;
+}
+
+export async function createNote(input: {
+  title: string;
+  category: NoteCategory;
+  content: string;
+  enabled?: boolean;
+}): Promise<UserNote> {
+  const res = await fetchJson<{ note: UserNote }>('/api/notes', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.note;
+}
+
+export async function updateNote(
+  id: string,
+  patch: Partial<Omit<UserNote, 'id' | 'updatedAt'>>,
+): Promise<UserNote> {
+  const res = await fetchJson<{ note: UserNote }>(
+    `/api/notes/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    },
+  );
+  return res.note;
+}
+
+export async function deleteNote(id: string): Promise<void> {
+  await fetchJson(`/api/notes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function getMcpServers(): Promise<McpServerInfo[]> {
+  const res = await fetchJson<{ servers: McpServerInfo[] }>('/api/mcp/servers');
+  return res.servers;
+}
+
+export async function reconnectMcpServer(id: string): Promise<McpServerInfo> {
+  const res = await fetchJson<{ server: McpServerInfo }>(
+    `/api/mcp/servers/${encodeURIComponent(id)}/reconnect`,
+    { method: 'POST' },
+  );
+  return res.server;
+}
+
+export async function submitApproval(
+  runId: string,
+  payload: {
+    approvalId: string;
+    decision: 'approve' | 'reject';
+    reason?: string;
+    switchToAuto?: boolean;
+  },
+): Promise<void> {
+  await fetchJson(`/api/chat/${encodeURIComponent(runId)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function cancelChatRun(runId: string): Promise<void> {
+  await fetchJson(`/api/chat/${encodeURIComponent(runId)}/cancel`, {
+    method: 'POST',
+  });
+}
+
+export async function streamChat(
+  payload: { conversationId: string; message: string; model?: string },
+  onEvent: (event: ChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  if (!res.body) {
+    throw new Error('SSE yanıt akışı başlatılamadı.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const handleChunk = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) return;
+    const raw = trimmed.slice(5).trim();
+    if (!raw) return;
+    try {
+      const event = JSON.parse(raw) as ChatStreamEvent;
+      onEvent(event);
+    } catch {
+      // ignore malformed lines
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let idx = buffer.indexOf('\n');
+    while (idx !== -1) {
+      const line = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 1);
+      handleChunk(line);
+      idx = buffer.indexOf('\n');
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const line of buffer.split(/\r?\n/)) {
+      handleChunk(line);
+    }
+  }
+}

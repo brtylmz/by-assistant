@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/components/approvalcard.tsx","./src/components/chatview.tsx","./src/components/headerbar.tsx","./src/components/mcpstatusmodal.tsx","./src/components/messagebubble.tsx","./src/components/notespromptmodal.tsx","./src/components/sidebar.tsx","./src/components/toolcallcard.tsx"],"version":"5.9.3"}

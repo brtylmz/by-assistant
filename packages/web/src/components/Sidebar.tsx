@@ -1,0 +1,152 @@
+import type { ConversationSummary, McpServerInfo } from '@by-assistant/shared';
+import {
+  Bot,
+  MessageSquare,
+  Plus,
+  Server,
+  StickyNote,
+  Trash2,
+} from 'lucide-react';
+
+interface SidebarProps {
+  conversations: ConversationSummary[];
+  activeConversationId: string | null;
+  activeNotesCount: number;
+  servers: McpServerInfo[];
+  onSelectConversation: (id: string) => void;
+  onNewConversation: () => void;
+  onDeleteConversation: (id: string) => void;
+  onOpenNotesModal: () => void;
+  onOpenMcpModal: () => void;
+}
+
+function formatRelativeTime(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const min = Math.floor(diffMs / 60_000);
+  if (min < 1) return 'şimdi';
+  if (min < 60) return `${min} dk`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 24) return `${hrs} sa`;
+  const days = Math.floor(hrs / 24);
+  return `${days} gün`;
+}
+
+export function Sidebar({
+  conversations,
+  activeConversationId,
+  activeNotesCount,
+  servers,
+  onSelectConversation,
+  onNewConversation,
+  onDeleteConversation,
+  onOpenNotesModal,
+  onOpenMcpModal,
+}: SidebarProps) {
+  const readyServers = servers.filter((s) => s.status === 'connected').length;
+
+  return (
+    <aside className="flex h-full w-72 shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/90">
+      <div className="flex items-center gap-3 border-b border-slate-800/80 px-4 py-4">
+        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
+          <Bot className="h-5 w-5" />
+        </div>
+        <div className="min-w-0">
+          <h1 className="truncate text-sm font-semibold tracking-tight text-slate-100">
+            BY Assistant
+          </h1>
+          <p className="truncate text-xs text-slate-400">API Gateway & On-Prem MCP</p>
+        </div>
+      </div>
+
+      <div className="p-3">
+        <button
+          type="button"
+          onClick={onNewConversation}
+          className="flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-600 px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-cyan-500 active:scale-[0.99]"
+        >
+          <Plus className="h-4 w-4" />
+          Yeni Sohbet
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-2 pb-3">
+        <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          Sohbetler
+        </div>
+        {conversations.length === 0 ? (
+          <p className="px-2 py-4 text-center text-xs text-slate-500">
+            Henüz kayıtlı sohbet yok.
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {conversations.map((conv) => {
+              const isActive = conv.id === activeConversationId;
+              return (
+                <li key={conv.id} className="group relative">
+                  <button
+                    type="button"
+                    onClick={() => onSelectConversation(conv.id)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 pr-8 text-left text-sm transition ${
+                      isActive
+                        ? 'bg-slate-800 text-slate-100 ring-1 ring-slate-700'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
+                    }`}
+                  >
+                    <MessageSquare className="h-4 w-4 shrink-0 text-slate-500" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{conv.title}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {conv.messageCount} mesaj · {formatRelativeTime(conv.updatedAt)}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    title="Sohbeti sil"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteConversation(conv.id);
+                    }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-500 opacity-0 transition hover:bg-rose-500/15 hover:text-rose-400 group-hover:opacity-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="space-y-1.5 border-t border-slate-800/80 p-3">
+        <button
+          type="button"
+          onClick={onOpenNotesModal}
+          className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-left text-xs font-medium text-slate-200 transition hover:border-slate-700 hover:bg-slate-800/70"
+        >
+          <span className="flex items-center gap-2">
+            <StickyNote className="h-4 w-4 text-amber-400" />
+            Notlar & System Prompt
+          </span>
+          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+            {activeNotesCount} aktif
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenMcpModal}
+          className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-left text-xs font-medium text-slate-200 transition hover:border-slate-700 hover:bg-slate-800/70"
+        >
+          <span className="flex items-center gap-2">
+            <Server className="h-4 w-4 text-emerald-400" />
+            MCP Araçları & Bağlantılar
+          </span>
+          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+            {readyServers}/{servers.length} hazır
+          </span>
+        </button>
+      </div>
+    </aside>
+  );
+}

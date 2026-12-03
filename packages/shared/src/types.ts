@@ -1,0 +1,120 @@
+export type ApprovalMode = 'ask' | 'auto';
+export type ToolRisk = 'read' | 'write';
+export type NoteCategory = 'local_git' | 'jira' | 'apigw' | 'confluence' | 'general';
+
+export interface UserNote {
+  id: string;
+  title: string;
+  category: NoteCategory;
+  content: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface AppSettings {
+  systemPrompt: string;
+  approvalMode: ApprovalMode;
+  activeModel: string;
+}
+
+export type ToolCallStatus =
+  | 'pending_approval'
+  | 'running'
+  | 'completed'
+  | 'error'
+  | 'rejected';
+
+export interface ToolCallTrace {
+  id: string;
+  serverId: string;
+  serverLabel: string;
+  toolName: string;
+  risk: ToolRisk;
+  args: Record<string, unknown>;
+  status: ToolCallStatus;
+  approvalId?: string;
+  result?: string;
+  error?: string;
+  startedAt: string;
+  durationMs?: number;
+}
+
+export interface AskUserPrompt {
+  question: string;
+  context?: string;
+  options?: string[];
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  toolCalls?: ToolCallTrace[];
+  askUser?: AskUserPrompt;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+export interface McpToolInfo {
+  name: string;
+  fullName: string;
+  description: string;
+  risk: ToolRisk;
+  inputSchema: Record<string, unknown>;
+}
+
+export type McpServerStatus = 'connected' | 'unconfigured' | 'error' | 'disconnected';
+
+export interface McpServerInfo {
+  id: string;
+  label: string;
+  description: string;
+  status: McpServerStatus;
+  error?: string;
+  requiredEnvVars: string[];
+  missingEnvVars: string[];
+  tools: McpToolInfo[];
+}
+
+export type ChatStreamEvent =
+  | { type: 'run_started'; runId: string; conversationId: string; messageId: string }
+  | { type: 'text_delta'; delta: string }
+  | { type: 'tool_start'; toolCall: ToolCallTrace }
+  | {
+      type: 'tool_approval_required';
+      approvalId: string;
+      toolCall: ToolCallTrace;
+    }
+  | {
+      type: 'tool_approval_resolved';
+      approvalId: string;
+      toolCallId: string;
+      decision: 'approve' | 'reject';
+      reason?: string;
+    }
+  | {
+      type: 'tool_result';
+      toolCallId: string;
+      status: 'completed' | 'error' | 'rejected';
+      result?: string;
+      error?: string;
+      durationMs: number;
+    }
+  | { type: 'ask_user'; prompt: AskUserPrompt }
+  | { type: 'done'; message: ChatMessage; conversationTitle: string }
+  | { type: 'error'; error: string };

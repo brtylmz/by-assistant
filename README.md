@@ -1,0 +1,71 @@
+# BY Assistant — On-Premise Kurumsal AI Asistan & MCP Chatbot
+
+API Gateway mühendisliği ve kurumsal on-premise sistemler için geliştirilmiş, **LiteLLM** ve **Model Context Protocol (MCP)** tabanlı lokal web asistanı.
+
+## Özellikler
+
+- **LiteLLM Entegrasyonu**: Şirket içi LiteLLM gateway'ine API key ile bağlanır, akış (streaming) yanıt verir ve arayüzden model değiştirilebilir.
+- **6 Dahili Stdio MCP Sunucusu (`@modelcontextprotocol/sdk`)**:
+  1. **`filesystem`**: Lokal dizin listeleme, dosya okuma, dosya/içerik arama, yazma ve hedefli düzenleme (`FS_ALLOWED_DIRS` ile dizin kısıtlama desteği).
+  2. **`jira` (On-Prem Jira Server / DC — REST API v2)**: Bana atanmış kartlar, `.env` takım filtresi (`JIRA_TEAM_FILTER_JQL` veya `JIRA_TEAM_FILTER_ID`) üzerinden API Gateway ticketlarını getirme, JQL arama, kart detayı, yeni kart açma ve yorum ekleme (PAT ve Basic Auth destekli).
+  3. **`confluence` (On-Prem Confluence Server / DC — REST API v1)**: CQL/metin araması, sayfa içeriğini okunabilir düz metne çevirerek getirme, space ve alt sayfa listeleme.
+  4. **`gitlab` (On-Prem GitLab REST API v4 + Lokal Git)**: Proje arama, branch/dosya okuma, token'ı `.git/config`'e kaydetmeden güvenli `clone_project`, salt okunur `git_inspect` ve mutasyon yapan `git_exec`.
+  5. **`opensearch` (On-Prem OpenSearch)**: Index listeleme, düzleştirilmiş mapping okuma, log arama ve terms aggregation ile hata analizi.
+  6. **`influxdb` (On-Prem InfluxDB v1 / InfluxQL)**: Veritabanı/measurement/tag/field keşfi ve sıkı salt okunur doğrulamalı (`SELECT`/`SHOW` only) metrik sorgulama.
+- **Notlar & System Prompt Yönetimi**: Lokal clone standartları, Jira board/proje eşleşmeleri, OpenSearch/InfluxDB alan notları ve özel system prompt her sohbette asistana otomatik iletilir.
+- **Şeffaf Araç İzleme & Yazma Onayı**:
+  - Sohbet içinde çalışan her MCP aracının parametreleri ve çıktıları canlı olarak görüntülenir.
+  - Okuma (`READ`) araçları otomatik çalışır; yazma (`WRITE`) araçları arayüzden **Onay Sor** veya **Otomatik** modunda yönetilebilir.
+  - Asistan belirsiz durumlarda tıklanabilir seçeneklerle size soru (`ask_user`) sorabilir.
+- **Kurumsal TLS / Self-Signed SSL Desteği**: `ALLOW_INSECURE_TLS=true` veya `CUSTOM_CA_CERT_PATH=/path/to/corp-ca.pem` ile tüm on-prem servislere ve `git` komutlarına sorunsuz bağlanır.
+
+---
+
+## Kurulum ve Çalıştırma
+
+### 1. Bağımlılıkları Yükleyin
+
+```bash
+npm install
+```
+
+### 2. `.env` Dosyasını Hazırlayın
+
+```bash
+cp .env.example .env
+```
+
+`.env` dosyasında kullandığınız şirket servislerinin adreslerini ve token/kimlik bilgilerini doldurun. Yapılandırmadığınız servisler uygulamanın açılmasını engellemez; arayüzdeki **MCP Araçları & Bağlantılar** penceresinde eksik değişkenler listelenir.
+
+### 3. Geliştirme veya Production Modunda Başlatın
+
+**Production (tek komut, tek port `http://127.0.0.1:3001`):**
+```bash
+npm run build
+npm start
+```
+
+**Geliştirme Modu (Backend `:3001` + Vite HMR `:5173`):**
+```bash
+npm run dev
+```
+
+---
+
+## Harici Özel MCP Sunucusu Ekleme
+
+Kök dizinde `mcp-servers.example.json` dosyasını `mcp-servers.json` olarak kopyalayarak şirket içi ekstra stdio MCP sunucularınızı bağlayabilirsiniz:
+
+```bash
+cp mcp-servers.example.json mcp-servers.json
+```
+
+---
+
+## Test & Doğrulama Komutları
+
+```bash
+npm run typecheck
+npm run build
+npm test
+```

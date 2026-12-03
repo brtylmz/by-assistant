@@ -1,0 +1,13 @@
+{
+  "servers": [
+    {
+      "id": "custom_example",
+      "label": "Örnek Harici MCP Server",
+      "description": "Özel şirket içi stdio MCP server örneği",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything"],
+      "env": {},
+      "writeTools": []
+    }
+  ]
+}

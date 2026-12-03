@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MCP_DIST_ROOT = path.resolve(__dirname, '..', 'dist');
+
+async function connectMcp(serverFolder: string, extraEnv: Record<string, string> = {}) {
+  const entry = path.join(MCP_DIST_ROOT, serverFolder, 'index.js');
+  const mergedEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === 'string') mergedEnv[k] = v;
+  }
+  Object.assign(mergedEnv, extraEnv);
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [entry],
+    env: mergedEnv,
+    stderr: 'pipe',
+  });
+  const client = new Client(
+    { name: 'by-assistant-test', version: '0.1.0' },
+    { capabilities: {} },
+  );
+  await client.connect(transport);
+  return client;
+}
+
+test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', () => {
+  assert.equal(
+    validateReadOnlyInfluxQL('SELECT mean(latency) FROM apigw WHERE time > now() - 1h;').ok,
+    true,
+  );
+  assert.equal(validateReadOnlyInfluxQL('SHOW MEASUREMENTS').ok, true);
+
+  assert.equal(validateReadOnlyInfluxQL('DROP MEASUREMENT apigw').ok, false);
+  assert.equal(validateReadOnlyInfluxQL('DELETE FROM apigw').ok, false);
+  assert.equal(
+    validateReadOnlyInfluxQL('SELECT * FROM apigw; DROP DATABASE metrics').ok,
+    false,
+  );
+  assert.equal(
+    validateReadOnlyInfluxQL('SELECT * INTO backup FROM apigw').ok,
+    false,
+  );
+});
+
+test('all 6 built-in MCP servers complete stdio handshake and listTools()', async () => {
+  const expected: Array<[string, string[]]> = [
+    ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
+    ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
+    ['confluence', ['search_pages', 'get_page', 'list_spaces', 'get_page_children']],
+    ['gitlab', ['search_projects', 'get_project', 'list_branches', 'get_repo_file', 'git_inspect', 'clone_project', 'git_exec']],
+    ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
+    ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
+  ];
+
+  for (const [folder, toolNames] of expected) {
+    const client = await connectMcp(folder);
+    try {
+      const listed = await client.listTools();
+      const actualNames = listed.tools.map((t) => t.name);
+      for (const expectedName of toolNames) {
+        assert.ok(
+          actualNames.includes(expectedName),
+          `${folder} MCP server missing tool: ${expectedName}`,
+        );
+      }
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test('filesystem MCP server performs write, read, edit, grep, and list_directory', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-fs-'));
+  const client = await connectMcp('filesystem', { FS_ALLOWED_DIRS: tmpDir });
+
+  try {
+    const targetFile = path.join(tmpDir, 'routes.yaml');
+    const writeRes = await client.callTool({
+      name: 'write_file',
+      arguments: {
+        path: targetFile,
+        content: 'service: payment-api\ntimeoutMs: 2000\n',
+      },
+    });
+    assert.equal(writeRes.isError, undefined);
+
+    const editRes = await client.callTool({
+      name: 'edit_file',
+      arguments: {
+        path: targetFile,
+        target_text: 'timeoutMs: 2000',
+        replacement_text: 'timeoutMs: 5000',
+      },
+    });
+    assert.equal(editRes.isError, undefined);
+
+    const readRes = await client.callTool({
+      name: 'read_file',
+      arguments: { path: targetFile },
+    });
+    const readText = (readRes.content as Array<{ text: string }>)[0].text;
+    assert.match(readText, /timeoutMs: 5000/);
+
+    const grepRes = await client.callTool({
+      name: 'grep_content',
+      arguments: { directory: tmpDir, query: 'payment-api' },
+    });
+    const grepText = (grepRes.content as Array<{ text: string }>)[0].text;
+    assert.match(grepText, /routes\.yaml/);
+
+    // Ensure FS_ALLOWED_DIRS blocks reading outside tmpDir
+    const outsideRes = await client.callTool({
+      name: 'list_directory',
+      arguments: { path: '/etc' },
+    });
+    assert.equal(outsideRes.isError, true);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HTTP APIs', async () => {
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    res.setHeader('Content-Type', 'application/json');
+
+    if (req.method === 'POST' && url === '/rest/api/2/search') {
+      res.end(
+        JSON.stringify({
+          total: 1,
+          startAt: 0,
+          maxResults: 30,
+          issues: [
+            {
+              key: 'APIGW-42',
+              id: '10042',
+              fields: {
+                summary: 'Payment gateway 502 spike',
+                status: { name: 'Open' },
+                priority: { name: 'High' },
+                issuetype: { name: 'Bug' },
+                project: { key: 'APIGW' },
+              },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && url === '/rest/api/2/issue') {
+      res.end(JSON.stringify({ id: '10099', key: 'APIGW-99', self: 'mock' }));
+      return;
+    }
+
+    if (req.method === 'POST' && url.includes('/_search')) {
+      res.end(
+        JSON.stringify({
+          took: 4,
+          hits: {
+            total: { value: 1 },
+            hits: [
+              {
+                _index: 'apigw-logs-2026',
+                _id: '1',
+                _source: { status: 502, path: '/v1/pay' },
+              },
+            ],
+          },
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && url.startsWith('/query')) {
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              statement_id: 0,
+              series: [
+                {
+                  name: 'apigw_requests',
+                  columns: ['time', 'mean'],
+                  values: [['2026-12-03T18:00:00Z', 124.5]],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: `Unhandled ${req.method} ${url}` }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const mockUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const jira = await connectMcp('jira', {
+      JIRA_BASE_URL: mockUrl,
+      JIRA_AUTH_TYPE: 'pat',
+      JIRA_API_TOKEN: 'test-token',
+      JIRA_TEAM_FILTER_JQL: 'project = APIGW AND status = Open',
+    });
+    try {
+      const teamRes = await jira.callTool({ name: 'get_team_tickets', arguments: {} });
+      const teamText = (teamRes.content as Array<{ text: string }>)[0].text;
+      assert.match(teamText, /APIGW-42/);
+
+      const createRes = await jira.callTool({
+        name: 'create_issue',
+        arguments: {
+          project_key: 'APIGW',
+          issue_type: 'Task',
+          summary: 'Test ticket',
+          description: 'Plain v2 text',
+        },
+      });
+      const createText = (createRes.content as Array<{ text: string }>)[0].text;
+      assert.match(createText, /APIGW-99/);
+    } finally {
+      await jira.close();
+    }
+
+    const osClient = await connectMcp('opensearch', {
+      OPENSEARCH_BASE_URL: mockUrl,
+      OPENSEARCH_DEFAULT_INDEX: 'apigw-logs-*',
+    });
+    try {
+      const logRes = await osClient.callTool({
+        name: 'search_logs',
+        arguments: { query_string: 'status:502' },
+      });
+      const logText = (logRes.content as Array<{ text: string }>)[0].text;
+      assert.match(logText, /\/v1\/pay/);
+    } finally {
+      await osClient.close();
+    }
+
+    const influxClient = await connectMcp('influxdb', {
+      INFLUXDB_BASE_URL: mockUrl,
+      INFLUXDB_DATABASE: 'apigw_metrics',
+    });
+    try {
+      const qRes = await influxClient.callTool({
+        name: 'query_metrics',
+        arguments: { query: 'SELECT mean(latency) FROM apigw_requests' },
+      });
+      const qText = (qRes.content as Array<{ text: string }>)[0].text;
+      assert.match(qText, /124\.5/);
+    } finally {
+      await influxClient.close();
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

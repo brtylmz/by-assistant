@@ -1,0 +1,84 @@
+import type { ApprovalMode } from '@by-assistant/shared';
+import { AlertTriangle, Cpu, ShieldCheck, Zap } from 'lucide-react';
+
+interface HeaderBarProps {
+  models: string[];
+  activeModel: string;
+  litellmConfigured: boolean;
+  approvalMode: ApprovalMode;
+  onChangeModel: (model: string) => void;
+  onChangeApprovalMode: (mode: ApprovalMode) => void;
+}
+
+export function HeaderBar({
+  models,
+  activeModel,
+  litellmConfigured,
+  approvalMode,
+  onChangeModel,
+  onChangeApprovalMode,
+}: HeaderBarProps) {
+  const modelOptions = Array.from(new Set([activeModel, ...models].filter(Boolean)));
+
+  return (
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-950/90 px-5 py-3">
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5">
+          <Cpu className="h-4 w-4 text-cyan-400" />
+          <span className="text-xs text-slate-400">Model:</span>
+          <select
+            value={activeModel}
+            onChange={(e) => onChangeModel(e.target.value)}
+            className="bg-transparent text-xs font-medium text-slate-100 outline-none"
+          >
+            {modelOptions.map((m) => (
+              <option key={m} value={m} className="bg-slate-900 text-slate-100">
+                {m}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {!litellmConfigured && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>LiteLLM .env eksik (LITELLM_BASE_URL / LITELLM_API_KEY)</span>
+          </div>
+        )}
+      </div>
+
+      <div
+        className="flex items-center gap-2"
+        title="Okuma araçları her zaman otomatik çalışır. Yazma işlemleri (dosya düzenleme, Jira kart/yorum, git clone/exec) seçilen moda göre onay ister."
+      >
+        <span className="text-xs text-slate-400">Yazma Onayı:</span>
+        <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+          <button
+            type="button"
+            onClick={() => onChangeApprovalMode('ask')}
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              approvalMode === 'ask'
+                ? 'bg-cyan-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Onay Sor
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeApprovalMode('auto')}
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              approvalMode === 'auto'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            Otomatik
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}
