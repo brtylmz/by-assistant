@@ -139,12 +139,15 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
     const mcpRes = await fetch(`${baseUrl}/api/mcp/servers`);
     assert.equal(mcpRes.status, 200);
     const mcpJson = (await mcpRes.json()) as {
-      servers: Array<{ id: string; tools: unknown[] }>;
+      servers: Array<{ id: string; tools: Array<{ risk: string }> }>;
     };
     const ids = mcpJson.servers.map((s) => s.id);
-    for (const expectedId of ['filesystem', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'terminal']) {
+    for (const expectedId of ['filesystem', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'terminal', 'outlook']) {
       assert.ok(ids.includes(expectedId), `Missing server ${expectedId}`);
     }
+    const outlookServer = mcpJson.servers.find((s) => s.id === 'outlook');
+    assert.ok(outlookServer);
+    assert.ok(outlookServer.tools.every((t) => t.risk === 'read'));
 
     const noteRes = await fetch(`${baseUrl}/api/notes`, {
       method: 'POST',

@@ -160,6 +160,17 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       writeTools: ['run_command'],
       defaultRisk: 'write',
     },
+    {
+      id: 'outlook',
+      label: 'On-Prem Outlook (Salt Okunur)',
+      description:
+        'Windows Classic Outlook üzerinden salt okunur mail listeleme, tarih/To/konu filtreleme ve okuma.',
+      ...resolveBuiltinMcpLaunch('outlook'),
+      requiredEnvVars: [],
+      readTools: ['get_mailbox_info', 'list_folders', 'search_emails', 'get_email'],
+      writeTools: [],
+      defaultRisk: 'read',
+    },
   ];
 
   const customConfigPath = path.join(WORKSPACE_ROOT, 'mcp-servers.json');

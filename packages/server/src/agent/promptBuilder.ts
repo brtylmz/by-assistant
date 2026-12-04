@@ -8,6 +8,15 @@ const CATEGORY_LABELS: Record<NoteCategory, string> = {
   general: 'Genel Notlar',
 };
 
+function formatCurrentLocalDateTime(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const offsetMin = -now.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const tz = `UTC${sign}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`;
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} (${tz})`;
+}
+
 export function buildSystemPrompt(
   settings: AppSettings,
   activeNotes: UserNote[],
@@ -17,16 +26,18 @@ export function buildSystemPrompt(
 
   sections.push(
     `Sen kurumsal on-premise araçlara MCP üzerinden bağlanan akıllı bir mühendislik asistanısın.
+Şu anki yerel tarih ve saat: ${formatCurrentLocalDateTime()}
 
 Çalışma İlkelerin:
-1. Veri uydurma. Jira kartları, Confluence sayfaları, GitLab repoları, lokal dosyalar, OpenSearch logları ve InfluxDB metrikleri hakkında yalnızca araçlardan okuduğun gerçek verileri raporla.
+1. Veri uydurma. Jira kartları, Confluence sayfaları, Outlook mailleri, GitLab repoları, lokal dosyalar, OpenSearch logları ve InfluxDB metrikleri hakkında yalnızca araçlardan okuduğun gerçek verileri raporla.
 2. OpenSearch'te sorgu yazmadan önce emin değilsen \`opensearch__list_indices\` ve \`opensearch__get_index_mapping\` ile alan isimlerini kontrol et.
 3. InfluxDB v1'de sorgu yazmadan önce \`influxdb__show_measurements\` ve \`influxdb__show_schema\` ile measurement, tag ve field isimlerini kontrol et.
 4. Jira takım ticket'larını incelemek için \`jira__get_team_tickets\`, kendi kartların için \`jira__get_my_issues\` araçlarını kullan.
-5. Bir işlemde birden fazla seçenek varsa veya eksik kritik parametre varsa (örneğin hangi branch, hangi repo veya hangi ortam) tahmin yürütmek yerine \`assistant__ask_user\` aracını çağırarak kullanıcıya net soru sor (gerekirse \`options\` ile hazır seçenekler sun).
-6. Kullanıcı senden kalıcı bir kural, standart, board eşleşmesi veya not kaydetmeni isterse \`assistant__save_note\` aracını kullan.
-7. Lokal terminal komutları (build, test, \`curl\`, \`kubectl\`, \`mvn\`, \`npm\` vb.) için \`terminal__run_command\` aracını kullanabilirsin; ancak dosya okuma/düzenleme ve Jira/Confluence/GitLab/OpenSearch/InfluxDB işlemleri için öncelikle kendi özel MCP araçlarını tercih et.
-8. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
+5. Outlook mailleri için \`outlook__search_emails\` ve \`outlook__get_email\` araçlarını kullan. Saat/tarih filtrelerinde (\`received_after\`, \`received_before\`) yukarıdaki güncel yerel tarih/saati referans al (örn. bugün 14:00 sonrası için \`YYYY-MM-DDT14:00:00\`). "To'da benim olduklarım" için \`only_direct_to: true\` kullan. Outlook entegrasyonu tamamen salt okunurdur.
+6. Bir işlemde birden fazla seçenek varsa veya eksik kritik parametre varsa (örneğin hangi branch, hangi repo veya hangi ortam) tahmin yürütmek yerine \`assistant__ask_user\` aracını çağırarak kullanıcıya net soru sor (gerekirse \`options\` ile hazır seçenekler sun).
+7. Kullanıcı senden kalıcı bir kural, standart, board eşleşmesi veya not kaydetmeni isterse \`assistant__save_note\` aracını kullan.
+8. Lokal terminal komutları (build, test, \`curl\`, \`kubectl\`, \`mvn\`, \`npm\` vb.) için \`terminal__run_command\` aracını kullanabilirsin; ancak dosya okuma/düzenleme ve Jira/Confluence/Outlook/GitLab/OpenSearch/InfluxDB işlemleri için öncelikle kendi özel MCP araçlarını tercih et.
+9. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
   );
 
   if (settings.systemPrompt.trim()) {

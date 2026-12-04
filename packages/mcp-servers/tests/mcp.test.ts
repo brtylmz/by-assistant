@@ -9,6 +9,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
 import {
+  buildOutlookPowerShellScript,
+  parseLocalDateInput,
+} from '../src/outlook/index.js';
+import {
   buildGitBashEnv,
   checkCommandSafety,
   resolveShellExecution,
@@ -58,7 +62,7 @@ test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', 
   );
 });
 
-test('all 7 built-in MCP servers complete stdio handshake and listTools()', async () => {
+test('all 8 built-in MCP servers complete stdio handshake and listTools()', async () => {
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
     ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
@@ -67,6 +71,7 @@ test('all 7 built-in MCP servers complete stdio handshake and listTools()', asyn
     ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
     ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
     ['terminal', ['get_environment_info', 'run_command']],
+    ['outlook', ['get_mailbox_info', 'list_folders', 'search_emails', 'get_email']],
   ];
 
   for (const [folder, toolNames] of expected) {
@@ -399,4 +404,26 @@ test('terminal MCP server runs safe shell commands, reports exit codes, and bloc
     await client.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('outlook MCP helpers parse local dates and generate strictly read-only PowerShell COM scripts', () => {
+  const refNow = new Date(2026, 11, 4, 14, 56, 0); // 2026-12-04 14:56:00 local
+  assert.equal(parseLocalDateInput('14:00', refNow), '2026-12-04T14:00:00');
+  assert.equal(parseLocalDateInput('2026-12-04 14:30', refNow), '2026-12-04T14:30:00');
+  assert.equal(parseLocalDateInput('2026-12-04T14:00:00', refNow), '2026-12-04T14:00:00');
+  assert.equal(parseLocalDateInput('2026-12-04', refNow), '2026-12-04T00:00:00');
+  assert.equal(parseLocalDateInput('invalid-date', refNow), null);
+
+  for (const action of ['mailbox_info', 'list_folders', 'search_emails', 'get_email'] as const) {
+    const script = buildOutlookPowerShellScript(action);
+    assert.match(script, /\[System\.Text\.Encoding\]::UTF8/);
+    assert.doesNotMatch(script, /\.Send\(/i);
+    assert.doesNotMatch(script, /\.Delete\(/i);
+    assert.doesNotMatch(script, /\.Save\(/i);
+    assert.doesNotMatch(script, /\.CreateItem\(/i);
+  }
+
+  const searchScript = buildOutlookPowerShellScript('search_emails');
+  assert.match(searchScript, /Sort\("\[ReceivedTime\]", \$true\)/);
+  assert.match(searchScript, /\$r\.Type -ne 1/);
 });
