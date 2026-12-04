@@ -71,7 +71,33 @@ test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', 
 test('all 10 built-in MCP servers complete stdio handshake and listTools()', async () => {
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
-    ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
+    [
+      'jira',
+      [
+        'get_my_issues',
+        'get_team_tickets',
+        'search_issues',
+        'get_issue',
+        'get_issue_transitions',
+        'list_projects',
+        'get_project_meta',
+        'list_boards',
+        'get_board_configuration',
+        'list_board_sprints',
+        'get_board_issues',
+        'search_users',
+        'list_issue_link_types',
+        'create_issue',
+        'transition_issue',
+        'update_issue',
+        'assign_issue',
+        'move_issues_to_sprint',
+        'move_issues_to_backlog',
+        'link_issues',
+        'add_comment',
+        'log_work',
+      ],
+    ],
     ['confluence', ['search_pages', 'get_page', 'list_spaces', 'get_page_children', 'create_page', 'update_page']],
     ['gitlab', ['search_projects', 'get_project', 'list_branches', 'get_repo_file', 'git_inspect', 'clone_project', 'git_exec']],
     ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
@@ -181,6 +207,85 @@ test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HT
 
     if (req.method === 'POST' && url === '/rest/api/2/issue') {
       res.end(JSON.stringify({ id: '10099', key: 'APIGW-99', self: 'mock' }));
+      return;
+    }
+
+    if (req.method === 'GET' && url === '/rest/api/2/issue/APIGW-42/transitions') {
+      res.end(
+        JSON.stringify({
+          transitions: [
+            { id: '21', name: 'Start Progress', to: { name: 'In Progress' } },
+            { id: '31', name: 'Done', to: { name: 'Done' } },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && url.startsWith('/rest/api/2/issue/APIGW-42/transitions?')) {
+      res.end(
+        JSON.stringify({
+          transitions: [
+            { id: '21', name: 'Start Progress', to: { name: 'In Progress', statusCategory: { name: 'In Progress' } }, fields: {} },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && url.startsWith('/rest/api/2/issue/APIGW-42?')) {
+      res.end(
+        JSON.stringify({
+          key: 'APIGW-42',
+          id: '10042',
+          fields: { summary: 'Payment gateway 502 spike', status: { name: 'Open' } },
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && url === '/rest/api/2/issue/APIGW-42/transitions') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    if (req.method === 'PUT' && url === '/rest/api/2/issue/APIGW-42') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    if (req.method === 'GET' && url.startsWith('/rest/agile/1.0/board?')) {
+      res.end(
+        JSON.stringify({
+          values: [{ id: 12, name: 'APIGW Kanban', type: 'kanban', location: { projectKey: 'APIGW' } }],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && url === '/rest/agile/1.0/board/12/configuration') {
+      res.end(
+        JSON.stringify({
+          id: 12,
+          name: 'APIGW Kanban',
+          type: 'kanban',
+          filter: { id: '9001' },
+          columnConfig: { columns: [{ name: 'To Do', statuses: [{ id: '1' }] }] },
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'GET' && url === '/rest/api/2/filter/9001') {
+      res.end(JSON.stringify({ id: '9001', jql: 'project = APIGW AND labels = gateway' }));
+      return;
+    }
+
+    if (req.method === 'POST' && url === '/rest/agile/1.0/sprint/88/issue') {
+      res.statusCode = 204;
+      res.end();
       return;
     }
 
@@ -309,6 +414,47 @@ test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HT
       });
       const createText = (createRes.content as Array<{ text: string }>)[0].text;
       assert.match(createText, /APIGW-99/);
+
+      const transListRes = await jira.callTool({
+        name: 'get_issue_transitions',
+        arguments: { issue_key: 'APIGW-42' },
+      });
+      const transListText = (transListRes.content as Array<{ text: string }>)[0].text;
+      assert.match(transListText, /Start Progress/);
+
+      const transExecRes = await jira.callTool({
+        name: 'transition_issue',
+        arguments: { issue_key: 'APIGW-42', transition_name: 'In Progress' },
+      });
+      const transExecText = (transExecRes.content as Array<{ text: string }>)[0].text;
+      assert.match(transExecText, /"transitionId": "21"/);
+
+      const updateRes = await jira.callTool({
+        name: 'update_issue',
+        arguments: { issue_key: 'APIGW-42', add_labels: ['gateway'] },
+      });
+      assert.equal(updateRes.isError, undefined);
+
+      const boardsRes = await jira.callTool({
+        name: 'list_boards',
+        arguments: { project_key: 'APIGW' },
+      });
+      assert.match((boardsRes.content as Array<{ text: string }>)[0].text, /APIGW Kanban/);
+
+      const boardCfgRes = await jira.callTool({
+        name: 'get_board_configuration',
+        arguments: { board_id: 12 },
+      });
+      assert.match(
+        (boardCfgRes.content as Array<{ text: string }>)[0].text,
+        /labels = gateway/,
+      );
+
+      const sprintMoveRes = await jira.callTool({
+        name: 'move_issues_to_sprint',
+        arguments: { sprint_id: 88, issue_keys: ['APIGW-42'] },
+      });
+      assert.equal(sprintMoveRes.isError, undefined);
     } finally {
       await jira.close();
     }

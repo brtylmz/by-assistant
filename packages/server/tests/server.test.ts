@@ -157,6 +157,15 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
     assert.equal(confluenceServer.tools.find((t) => t.name === 'create_page')?.risk, 'write');
     assert.equal(confluenceServer.tools.find((t) => t.name === 'update_page')?.risk, 'write');
 
+    const jiraServer = mcpJson.servers.find((s) => s.id === 'jira');
+    assert.ok(jiraServer);
+    assert.equal(jiraServer.tools.find((t) => t.name === 'get_issue_transitions')?.risk, 'read');
+    assert.equal(jiraServer.tools.find((t) => t.name === 'list_boards')?.risk, 'read');
+    assert.equal(jiraServer.tools.find((t) => t.name === 'transition_issue')?.risk, 'write');
+    assert.equal(jiraServer.tools.find((t) => t.name === 'update_issue')?.risk, 'write');
+    assert.equal(jiraServer.tools.find((t) => t.name === 'move_issues_to_sprint')?.risk, 'write');
+    assert.equal(jiraServer.tools.find((t) => t.name === 'move_issues_to_backlog')?.risk, 'write');
+
     const browserServer = mcpJson.servers.find((s) => s.id === 'browser');
     assert.ok(browserServer);
     assert.equal(browserServer.tools.find((t) => t.name === 'open_page')?.risk, 'read');
