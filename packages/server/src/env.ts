@@ -69,3 +69,18 @@ export function getServerPort(): number {
   const parsed = Number(process.env.PORT ?? '3001');
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 3001;
 }
+
+function parsePositiveInt(raw: string | undefined, fallback: number, min = 1, max = Number.MAX_SAFE_INTEGER): number {
+  const parsed = Number(raw ?? '');
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+export function getAgentRuntimeConfig() {
+  return {
+    litellmTimeoutMs: parsePositiveInt(process.env.LITELLM_TIMEOUT_MS, 600_000, 10_000),
+    mcpToolTimeoutMs: parsePositiveInt(process.env.MCP_TOOL_TIMEOUT_MS, 300_000, 5_000),
+    maxIterations: parsePositiveInt(process.env.AGENT_MAX_ITERATIONS, 40, 1, 100),
+    approvalTimeoutMs: parsePositiveInt(process.env.APPROVAL_TIMEOUT_MS, 1_800_000, 10_000),
+  };
+}

@@ -23,6 +23,11 @@ async function main() {
     );
   });
 
+  // Disable Node's default 5-minute requestTimeout so long SSE/agent turns stay alive
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
+  server.timeout = 0;
+
   const shutdown = async () => {
     console.log('\n[by-assistant] Kapatılıyor...');
     server.close();

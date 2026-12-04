@@ -6,6 +6,7 @@ import type {
   NoteCategory,
   ToolCallTrace,
 } from '@by-assistant/shared';
+import { getAgentRuntimeConfig } from '../env.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { DataStore } from '../store/dataStore.js';
 import type { ApprovalManager } from './approvalManager.js';
@@ -16,7 +17,6 @@ import {
 } from './litellm.js';
 import { buildSystemPrompt } from './promptBuilder.js';
 
-const MAX_ITERATIONS = 15;
 const MAX_TOOL_OUTPUT_CHARS = 30_000;
 
 const VIRTUAL_TOOLS: OpenAIToolSchema[] = [
@@ -171,8 +171,10 @@ export class AgentOrchestrator {
       ];
 
       const tools = this.buildToolSchemas();
+      const maxIterations = getAgentRuntimeConfig().maxIterations;
+      let reachedIterationLimit = false;
 
-      for (let step = 0; step < MAX_ITERATIONS; step += 1) {
+      for (let step = 0; step < maxIterations; step += 1) {
         if (abortController.signal.aborted) {
           throw new Error('İşlem kullanıcı tarafından durduruldu.');
         }
@@ -190,6 +192,9 @@ export class AgentOrchestrator {
 
         if (result.toolCalls.length === 0) {
           break;
+        }
+        if (step === maxIterations - 1) {
+          reachedIterationLimit = true;
         }
 
         messages.push({
@@ -348,7 +353,9 @@ export class AgentOrchestrator {
           }
 
           try {
-            const toolOut = await this.mcpManager.callTool(fullName, args);
+            const toolOut = await this.mcpManager.callTool(fullName, args, {
+              signal: abortController.signal,
+            });
             const boundedText = truncateToolOutput(toolOut.text);
             trace.durationMs = Date.now() - startedAtMs;
 
@@ -400,8 +407,19 @@ export class AgentOrchestrator {
         }
 
         if (shouldPauseForUser) {
+          reachedIterationLimit = false;
           break;
         }
+      }
+
+      if (reachedIterationLimit && !askUserPrompt) {
+        askUserPrompt = {
+          question: `Maksimum araç adım sınırına (${maxIterations}) ulaşıldı. Kaldığım yerden devam etmemi ister misiniz?`,
+          context:
+            'Karmaşık görevlerde daha yüksek adım limiti için .env dosyasında AGENT_MAX_ITERATIONS değerini artırabilirsiniz.',
+          options: ['Devam et'],
+        };
+        emit({ type: 'ask_user', prompt: askUserPrompt });
       }
 
       const assistantMsg: ChatMessage = {

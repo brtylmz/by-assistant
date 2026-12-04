@@ -7,6 +7,7 @@ import test from 'node:test';
 import { ApprovalManager } from '../src/agent/approvalManager.js';
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
 import { createApp } from '../src/app.js';
+import { getAgentRuntimeConfig } from '../src/env.js';
 import { McpManager } from '../src/mcp/manager.js';
 import { DataStore } from '../src/store/dataStore.js';
 
@@ -247,5 +248,45 @@ test('POST /api/chat streams SSE events end-to-end without premature close cance
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await new Promise<void>((resolve) => mockLiteLLM.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getAgentRuntimeConfig provides generous defaults and respects env overrides', () => {
+  const prevLlm = process.env.LITELLM_TIMEOUT_MS;
+  const prevMcp = process.env.MCP_TOOL_TIMEOUT_MS;
+  const prevIter = process.env.AGENT_MAX_ITERATIONS;
+  const prevApp = process.env.APPROVAL_TIMEOUT_MS;
+
+  try {
+    delete process.env.LITELLM_TIMEOUT_MS;
+    delete process.env.MCP_TOOL_TIMEOUT_MS;
+    delete process.env.AGENT_MAX_ITERATIONS;
+    delete process.env.APPROVAL_TIMEOUT_MS;
+
+    const defaults = getAgentRuntimeConfig();
+    assert.equal(defaults.litellmTimeoutMs, 600_000);
+    assert.equal(defaults.mcpToolTimeoutMs, 300_000);
+    assert.equal(defaults.maxIterations, 40);
+    assert.equal(defaults.approvalTimeoutMs, 1_800_000);
+
+    process.env.LITELLM_TIMEOUT_MS = '900000';
+    process.env.MCP_TOOL_TIMEOUT_MS = '450000';
+    process.env.AGENT_MAX_ITERATIONS = '60';
+    process.env.APPROVAL_TIMEOUT_MS = '3600000';
+
+    const custom = getAgentRuntimeConfig();
+    assert.equal(custom.litellmTimeoutMs, 900_000);
+    assert.equal(custom.mcpToolTimeoutMs, 450_000);
+    assert.equal(custom.maxIterations, 60);
+    assert.equal(custom.approvalTimeoutMs, 3_600_000);
+  } finally {
+    if (prevLlm === undefined) delete process.env.LITELLM_TIMEOUT_MS;
+    else process.env.LITELLM_TIMEOUT_MS = prevLlm;
+    if (prevMcp === undefined) delete process.env.MCP_TOOL_TIMEOUT_MS;
+    else process.env.MCP_TOOL_TIMEOUT_MS = prevMcp;
+    if (prevIter === undefined) delete process.env.AGENT_MAX_ITERATIONS;
+    else process.env.AGENT_MAX_ITERATIONS = prevIter;
+    if (prevApp === undefined) delete process.env.APPROVAL_TIMEOUT_MS;
+    else process.env.APPROVAL_TIMEOUT_MS = prevApp;
   }
 });

@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { McpServerInfo, McpToolInfo, ToolRisk } from '@by-assistant/shared';
+import { getAgentRuntimeConfig } from '../env.js';
 import {
   getMissingEnvVars,
   loadMcpRegistry,
@@ -176,6 +177,7 @@ export class McpManager {
   async callTool(
     fullName: string,
     args: Record<string, unknown>,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ text: string; isError: boolean }> {
     const reg = this.toolMap.get(fullName);
     if (!reg) {
@@ -189,10 +191,18 @@ export class McpManager {
       };
     }
 
-    const result = await server.client.callTool({
-      name: reg.toolName,
-      arguments: args,
-    });
+    const timeout = options?.timeoutMs ?? getAgentRuntimeConfig().mcpToolTimeoutMs;
+    const result = await server.client.callTool(
+      {
+        name: reg.toolName,
+        arguments: args,
+      },
+      undefined,
+      {
+        timeout,
+        signal: options?.signal,
+      },
+    );
 
     const contentArr = Array.isArray(result.content) ? result.content : [];
     const textParts = contentArr.map((item) => {

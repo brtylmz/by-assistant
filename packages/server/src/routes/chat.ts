@@ -68,6 +68,8 @@ export function createChatRouter(
       return;
     }
 
+    req.setTimeout(0);
+    res.setTimeout(0);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -90,6 +92,12 @@ export function createChatRouter(
       }
     });
 
+    const heartbeat = setInterval(() => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 15_000);
+
     const emit = (event: ChatStreamEvent) => {
       if (event.type === 'run_started') {
         activeRunId = event.runId;
@@ -106,6 +114,7 @@ export function createChatRouter(
         emit,
       });
     } finally {
+      clearInterval(heartbeat);
       if (!res.writableEnded) {
         res.end();
       }

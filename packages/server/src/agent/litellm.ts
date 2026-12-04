@@ -1,5 +1,5 @@
 import { onPremFetch, readJsonOrThrow } from '@by-assistant/shared';
-import { getLiteLLMConfig } from '../env.js';
+import { getAgentRuntimeConfig, getLiteLLMConfig } from '../env.js';
 
 export interface OpenAIToolSchema {
   type: 'function';
@@ -259,6 +259,7 @@ export async function callLiteLLMChatStream(params: {
     `[litellm] POST ${endpoint} | model=${model} | messages=${params.messages.length} | tools=${params.tools.length}`,
   );
 
+  const runtimeCfg = getAgentRuntimeConfig();
   const res = await onPremFetch(endpoint, {
     method: 'POST',
     headers: {
@@ -267,7 +268,7 @@ export async function callLiteLLMChatStream(params: {
       Accept: 'text/event-stream, application/json',
     },
     body: JSON.stringify(body),
-    timeoutMs: 180_000,
+    timeoutMs: runtimeCfg.litellmTimeoutMs,
     signal: params.signal,
   });
 

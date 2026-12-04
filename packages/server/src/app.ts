@@ -4,7 +4,7 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import { ApprovalManager } from './agent/approvalManager.js';
 import { AgentOrchestrator } from './agent/orchestrator.js';
-import { WORKSPACE_ROOT } from './env.js';
+import { getAgentRuntimeConfig, WORKSPACE_ROOT } from './env.js';
 import type { McpManager } from './mcp/manager.js';
 import { createChatRouter } from './routes/chat.js';
 import { createConfigRouter } from './routes/config.js';
@@ -17,7 +17,9 @@ export function createApp(deps: {
   approvalManager?: ApprovalManager;
 }): Express {
   const app = express();
-  const approvalManager = deps.approvalManager ?? new ApprovalManager();
+  const approvalManager =
+    deps.approvalManager ??
+    new ApprovalManager(getAgentRuntimeConfig().approvalTimeoutMs);
   const orchestrator = new AgentOrchestrator(
     deps.dataStore,
     deps.mcpManager,

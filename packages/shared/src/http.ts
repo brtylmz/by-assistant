@@ -11,17 +11,14 @@ let cachedDispatcher: Dispatcher | undefined;
 
 /**
  * Builds or reuses an undici Agent configured for corporate on-prem TLS
- * (custom CA certificate and/or self-signed certificate bypass).
+ * and disables undici's built-in 300s headers/body timeouts so AbortSignal.timeout
+ * controls request duration cleanly.
  */
-export function createOnPremDispatcher(options?: OnPremTlsOptions): Dispatcher | undefined {
+export function createOnPremDispatcher(options?: OnPremTlsOptions): Dispatcher {
   const allowInsecureTls =
     options?.allowInsecureTls ?? process.env.ALLOW_INSECURE_TLS === 'true';
   const customCaCertPath =
     (options?.customCaCertPath ?? process.env.CUSTOM_CA_CERT_PATH ?? '').trim();
-
-  if (!allowInsecureTls && !customCaCertPath) {
-    return undefined;
-  }
 
   const key = `${allowInsecureTls ? '1' : '0'}:${customCaCertPath}`;
   if (cachedDispatcher && cachedDispatcherKey === key) {
@@ -36,7 +33,11 @@ export function createOnPremDispatcher(options?: OnPremTlsOptions): Dispatcher |
     connect.ca = fs.readFileSync(customCaCertPath);
   }
 
-  cachedDispatcher = new Agent({ connect });
+  cachedDispatcher = new Agent({
+    headersTimeout: 0,
+    bodyTimeout: 0,
+    ...(Object.keys(connect).length > 0 ? { connect } : {}),
+  });
   cachedDispatcherKey = key;
   return cachedDispatcher;
 }
