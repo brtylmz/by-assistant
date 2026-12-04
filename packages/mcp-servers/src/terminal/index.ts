@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,18 @@ import { errorResult, formatError, okResult } from '../common.js';
 import { expandHome, resolveSafePath } from '../filesystem/index.js';
 
 const MAX_OUTPUT_CHARS = 24_000;
+
+export type ShellPreference = 'auto' | 'git-bash' | 'bash' | 'powershell' | 'cmd';
+
+export interface ResolvedShellExecution {
+  shellKind: string;
+  shellPath: string;
+  executable: string;
+  args: string[];
+  useShellOption: boolean;
+  extraPathDirs?: string[];
+  isGitBash?: boolean;
+}
 
 const DANGEROUS_COMMAND_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   { pattern: /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\/(\s|$)/i, reason: 'Kök dizini silme (rm -rf /)' },
@@ -33,6 +46,211 @@ export function checkCommandSafety(command: string): { ok: true } | { ok: false;
   return { ok: true };
 }
 
+export function detectGitBashPath(
+  env: NodeJS.ProcessEnv = process.env,
+  existsSyncFn: (p: string) => boolean = fsSync.existsSync,
+): string | null {
+  const custom = (env.TERMINAL_SHELL_PATH ?? '').trim();
+  if (custom && existsSyncFn(custom)) {
+    return custom;
+  }
+
+  const candidates: string[] = [];
+  if (env.ProgramFiles) {
+    candidates.push(path.win32.join(env.ProgramFiles, 'Git', 'bin', 'bash.exe'));
+    candidates.push(path.win32.join(env.ProgramFiles, 'Git', 'usr', 'bin', 'bash.exe'));
+  }
+  if (env['ProgramFiles(x86)']) {
+    candidates.push(path.win32.join(env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe'));
+  }
+  if (env.LOCALAPPDATA) {
+    candidates.push(path.win32.join(env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe'));
+  }
+  candidates.push(
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+  );
+
+  for (const candidate of Array.from(new Set(candidates))) {
+    if (existsSyncFn(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function deriveGitBashPathDirs(bashPath: string): string[] {
+  const winStyle = bashPath.includes('\\') || /^[a-zA-Z]:/.test(bashPath);
+  const p = winStyle ? path.win32 : path;
+  const binDir = p.dirname(bashPath);
+  // bash.exe may live in <GitRoot>\bin or <GitRoot>\usr\bin
+  const parentDir = p.dirname(binDir);
+  const gitRoot =
+    p.basename(binDir).toLowerCase() === 'bin' && p.basename(parentDir).toLowerCase() === 'usr'
+      ? p.dirname(parentDir)
+      : parentDir;
+
+  return Array.from(
+    new Set([
+      p.join(gitRoot, 'mingw64', 'bin'),
+      p.join(gitRoot, 'usr', 'bin'),
+      p.join(gitRoot, 'bin'),
+      p.join(gitRoot, 'cmd'),
+    ]),
+  );
+}
+
+export function buildGitBashEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  bashPath: string,
+  extraPathDirs?: string[],
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv, CHERE_INVOKING: '1' };
+  const dirs = extraPathDirs && extraPathDirs.length > 0 ? extraPathDirs : deriveGitBashPathDirs(bashPath);
+  const isWin = bashPath.includes('\\') || /^[a-zA-Z]:/.test(bashPath) || process.platform === 'win32';
+  const sep = isWin ? ';' : ':';
+  const currentPath = env.PATH ?? env.Path ?? '';
+  const merged = [...dirs, currentPath].filter(Boolean).join(sep);
+  env.PATH = merged;
+  if (isWin) {
+    env.Path = merged;
+  }
+  return env;
+}
+
+function normalizeShellPreference(raw?: string): ShellPreference {
+  const val = (raw ?? '').trim().toLowerCase();
+  if (val === 'git-bash' || val === 'gitbash') return 'git-bash';
+  if (val === 'bash') return 'bash';
+  if (val === 'powershell' || val === 'pwsh') return 'powershell';
+  if (val === 'cmd') return 'cmd';
+  return 'auto';
+}
+
+export function resolveShellExecution(params: {
+  command: string;
+  shell?: ShellPreference;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  existsSyncFn?: (p: string) => boolean;
+}): ResolvedShellExecution {
+  const platform = params.platform ?? process.platform;
+  const env = params.env ?? process.env;
+  const existsSyncFn = params.existsSyncFn ?? fsSync.existsSync;
+  const pref = params.shell ?? normalizeShellPreference(env.TERMINAL_SHELL);
+  const customPath = (env.TERMINAL_SHELL_PATH ?? '').trim();
+
+  if (customPath && (pref === 'auto' || pref === 'git-bash' || pref === 'bash')) {
+    const base = path.win32.basename(customPath).toLowerCase();
+    if (base === 'bash.exe' || base === 'bash' || base === 'sh' || base === 'sh.exe') {
+      const isGitBash = platform === 'win32' || /\\git\\/i.test(customPath) || /\/git\//i.test(customPath);
+      return {
+        shellKind: isGitBash ? 'git-bash' : 'bash',
+        shellPath: customPath,
+        executable: customPath,
+        args: ['-c', params.command],
+        useShellOption: false,
+        extraPathDirs: isGitBash ? deriveGitBashPathDirs(customPath) : undefined,
+        isGitBash,
+      };
+    }
+  }
+
+  if (platform === 'win32') {
+    if (pref === 'powershell') {
+      return {
+        shellKind: 'powershell',
+        shellPath: 'powershell.exe',
+        executable: 'powershell.exe',
+        args: ['-NoProfile', '-NonInteractive', '-Command', params.command],
+        useShellOption: false,
+      };
+    }
+
+    if (pref === 'cmd') {
+      const comspec = (env.ComSpec ?? '').trim() || 'cmd.exe';
+      return {
+        shellKind: 'cmd',
+        shellPath: comspec,
+        executable: comspec,
+        args: ['/d', '/s', '/c', params.command],
+        useShellOption: false,
+      };
+    }
+
+    const gitBash = detectGitBashPath(env, existsSyncFn);
+    if (pref === 'git-bash' || pref === 'bash') {
+      if (!gitBash) {
+        throw new Error(
+          'Git Bash (bash.exe) bulunamadı. Lütfen .env içinde TERMINAL_SHELL_PATH="C:\\Program Files\\Git\\bin\\bash.exe" tanımlayın.',
+        );
+      }
+      return {
+        shellKind: 'git-bash',
+        shellPath: gitBash,
+        executable: gitBash,
+        args: ['-c', params.command],
+        useShellOption: false,
+        extraPathDirs: deriveGitBashPathDirs(gitBash),
+        isGitBash: true,
+      };
+    }
+
+    // auto on win32: prefer Git Bash if detected, otherwise fallback to cmd.exe
+    if (gitBash) {
+      return {
+        shellKind: 'git-bash',
+        shellPath: gitBash,
+        executable: gitBash,
+        args: ['-c', params.command],
+        useShellOption: false,
+        extraPathDirs: deriveGitBashPathDirs(gitBash),
+        isGitBash: true,
+      };
+    }
+
+    const comspec = (env.ComSpec ?? '').trim() || 'cmd.exe';
+    return {
+      shellKind: 'cmd',
+      shellPath: comspec,
+      executable: comspec,
+      args: ['/d', '/s', '/c', params.command],
+      useShellOption: false,
+    };
+  }
+
+  // POSIX (macOS / Linux)
+  if (pref === 'git-bash' || pref === 'bash') {
+    return {
+      shellKind: pref,
+      shellPath: 'bash',
+      executable: 'bash',
+      args: ['-c', params.command],
+      useShellOption: false,
+    };
+  }
+
+  if (pref === 'powershell') {
+    return {
+      shellKind: 'powershell',
+      shellPath: 'pwsh',
+      executable: 'pwsh',
+      args: ['-NoProfile', '-NonInteractive', '-Command', params.command],
+      useShellOption: false,
+    };
+  }
+
+  const defaultShell = (env.SHELL ?? '').trim() || '/bin/sh';
+  return {
+    shellKind: path.basename(defaultShell),
+    shellPath: defaultShell,
+    executable: params.command,
+    args: [],
+    useShellOption: true,
+  };
+}
+
 function truncateText(text: string, maxChars = MAX_OUTPUT_CHARS): { text: string; truncated: boolean } {
   if (text.length <= maxChars) {
     return { text, truncated: false };
@@ -47,6 +265,7 @@ function runShellCommand(
   command: string,
   cwd: string,
   timeoutMs: number,
+  shellPref?: ShellPreference,
 ): Promise<{
   exitCode: number | null;
   signal: NodeJS.Signals | null;
@@ -54,10 +273,17 @@ function runShellCommand(
   stdout: string;
   stderr: string;
   durationMs: number;
+  shellKind: string;
+  shellPath: string;
 }> {
+  const resolved = resolveShellExecution({ command, shell: shellPref });
+
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    let env: NodeJS.ProcessEnv = { ...process.env };
+    if (resolved.isGitBash) {
+      env = buildGitBashEnv(env, resolved.shellPath, resolved.extraPathDirs);
+    }
     if (process.env.ALLOW_INSECURE_TLS === 'true') {
       env.GIT_SSL_NO_VERIFY = 'true';
     }
@@ -67,12 +293,19 @@ function runShellCommand(
       env.NODE_EXTRA_CA_CERTS = caPath;
     }
 
-    const child = spawn(command, {
-      cwd,
-      env,
-      shell: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = resolved.useShellOption
+      ? spawn(resolved.executable, {
+          cwd,
+          env,
+          shell: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+      : spawn(resolved.executable, resolved.args, {
+          cwd,
+          env,
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
 
     let stdout = '';
     let stderr = '';
@@ -112,6 +345,8 @@ function runShellCommand(
         stdout: stdout.trimEnd(),
         stderr: stderr.trimEnd(),
         durationMs: Date.now() - startedAt,
+        shellKind: resolved.shellKind,
+        shellPath: resolved.shellPath,
       });
     });
   });
@@ -141,14 +376,19 @@ export function createTerminalServer(): McpServer {
 
   server.tool(
     'get_environment_info',
-    'Lokal işletim sistemi, kabuk, çalışma dizini ve kurulu geliştirme araçları hakkında temel bilgi döner (read).',
+    'Lokal işletim sistemi, aktif shell (Git Bash/PowerShell/CMD/zsh/bash), çalışma dizini ve kurulu CLI araçlarını döner (read).',
     {},
     async () => {
       try {
+        const defaultExec = resolveShellExecution({ command: 'echo ok' });
+        const gitBashDetectedPath = detectGitBashPath();
         const probeCmd =
-          process.platform === 'win32'
+          defaultExec.shellKind === 'cmd'
             ? 'where git node npm python java mvn docker kubectl curl go 2>nul'
-            : 'for cmd in git node npm python3 java mvn gradle docker kubectl curl go; do if command -v $cmd >/dev/null 2>&1; then echo "$cmd:$(command -v $cmd)"; fi; done';
+            : defaultExec.shellKind === 'powershell'
+              ? 'foreach ($c in @("git","node","npm","python","java","mvn","gradle","docker","kubectl","curl","go")) { $p = Get-Command $c -ErrorAction SilentlyContinue; if ($p) { "$c`:$($p.Source)" } }'
+              : 'for cmd in git node npm python3 java mvn gradle docker kubectl curl go; do if command -v $cmd >/dev/null 2>&1; then echo "$cmd:$(command -v $cmd)"; fi; done';
+
         const res = await runShellCommand(probeCmd, process.cwd(), 5_000).catch(() => null);
         const tools = (res?.stdout ?? '')
           .split(/\r?\n/)
@@ -158,7 +398,10 @@ export function createTerminalServer(): McpServer {
         return okResult({
           platform: process.platform,
           arch: process.arch,
-          shell: process.env.SHELL ?? process.env.ComSpec ?? 'default',
+          configuredShell: normalizeShellPreference(process.env.TERMINAL_SHELL),
+          resolvedShell: defaultExec.shellKind,
+          resolvedShellPath: defaultExec.shellPath,
+          gitBashDetectedPath: gitBashDetectedPath ?? undefined,
           homeDir: os.homedir(),
           cwd: process.cwd(),
           defaultCloneDir: (process.env.GIT_DEFAULT_CLONE_DIR ?? '').trim() || undefined,
@@ -173,7 +416,7 @@ export function createTerminalServer(): McpServer {
 
   server.tool(
     'run_command',
-    'Lokal terminalde (shell) bir komut çalıştırır ve stdout/stderr/exitCode döner (write - onay gerektirir).',
+    'Lokal terminalde (Git Bash, Bash, PowerShell, CMD veya varsayılan shell) bir komut çalıştırır ve stdout/stderr/exitCode döner (write - onay gerektirir).',
     {
       command: z
         .string()
@@ -182,6 +425,10 @@ export function createTerminalServer(): McpServer {
         .string()
         .optional()
         .describe('Komutun çalıştırılacağı dizin (boşsa GIT_DEFAULT_CLONE_DIR veya mevcut dizin)'),
+      shell: z
+        .enum(['auto', 'git-bash', 'bash', 'powershell', 'cmd'])
+        .optional()
+        .describe('Kullanılacak shell (boşsa .env TERMINAL_SHELL veya auto: Windows üzerinde Git Bash öncelikli)'),
       timeout_seconds: z
         .number()
         .int()
@@ -190,7 +437,7 @@ export function createTerminalServer(): McpServer {
         .optional()
         .describe('Maksimum çalışma süresi (saniye, 1-300; varsayılan 60)'),
     },
-    async ({ command, cwd, timeout_seconds }) => {
+    async ({ command, cwd, shell, timeout_seconds }) => {
       try {
         if (process.env.TERMINAL_ENABLED === 'false') {
           return errorResult(
@@ -215,6 +462,7 @@ export function createTerminalServer(): McpServer {
           command.trim(),
           safeCwd,
           effectiveTimeoutSec * 1000,
+          shell,
         );
 
         const out = truncateText(execRes.stdout);
@@ -224,6 +472,8 @@ export function createTerminalServer(): McpServer {
           ok: !execRes.timedOut && execRes.exitCode === 0,
           command: command.trim(),
           cwd: safeCwd,
+          shellKind: execRes.shellKind,
+          shellPath: execRes.shellPath,
           exitCode: execRes.exitCode,
           signal: execRes.signal,
           timedOut: execRes.timedOut,

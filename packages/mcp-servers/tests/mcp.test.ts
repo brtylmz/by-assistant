@@ -8,7 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
-import { checkCommandSafety } from '../src/terminal/index.js';
+import {
+  buildGitBashEnv,
+  checkCommandSafety,
+  resolveShellExecution,
+} from '../src/terminal/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MCP_DIST_ROOT = path.resolve(__dirname, '..', 'dist');
@@ -276,6 +280,67 @@ test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HT
   }
 });
 
+test('resolveShellExecution supports Windows Git Bash auto-detection, overrides, PowerShell, and CMD', () => {
+  const gitBashPath = 'C:\\Program Files\\Git\\bin\\bash.exe';
+  const hasGitBash = (p: string) => p === gitBashPath;
+
+  const winAuto = resolveShellExecution({
+    command: 'ls -la',
+    platform: 'win32',
+    env: {},
+    existsSyncFn: hasGitBash,
+  });
+  assert.equal(winAuto.shellKind, 'git-bash');
+  assert.equal(winAuto.executable, gitBashPath);
+  assert.deepEqual(winAuto.args, ['-c', 'ls -la']);
+  assert.equal(winAuto.useShellOption, false);
+  assert.ok(winAuto.extraPathDirs?.includes('C:\\Program Files\\Git\\usr\\bin'));
+
+  const bashEnv = buildGitBashEnv({ PATH: 'C:\\Windows\\System32' }, gitBashPath, winAuto.extraPathDirs);
+  assert.ok(bashEnv.PATH?.startsWith('C:\\Program Files\\Git\\mingw64\\bin;'));
+  assert.equal(bashEnv.CHERE_INVOKING, '1');
+
+  const customPath = 'D:\\Tools\\Git\\bin\\bash.exe';
+  const winOverride = resolveShellExecution({
+    command: 'pwd',
+    platform: 'win32',
+    env: { TERMINAL_SHELL_PATH: customPath },
+    existsSyncFn: () => false,
+  });
+  assert.equal(winOverride.shellKind, 'git-bash');
+  assert.equal(winOverride.executable, customPath);
+
+  assert.throws(
+    () =>
+      resolveShellExecution({
+        command: 'ls',
+        shell: 'git-bash',
+        platform: 'win32',
+        env: {},
+        existsSyncFn: () => false,
+      }),
+    /Git Bash/,
+  );
+
+  const ps = resolveShellExecution({
+    command: 'Get-Date',
+    shell: 'powershell',
+    platform: 'win32',
+    env: {},
+  });
+  assert.equal(ps.shellKind, 'powershell');
+  assert.deepEqual(ps.args, ['-NoProfile', '-NonInteractive', '-Command', 'Get-Date']);
+
+  const cmd = resolveShellExecution({
+    command: 'dir',
+    shell: 'cmd',
+    platform: 'win32',
+    env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+  });
+  assert.equal(cmd.shellKind, 'cmd');
+  assert.deepEqual(cmd.args, ['/d', '/s', '/c', 'dir']);
+});
+
 test('terminal MCP server runs safe shell commands, reports exit codes, and blocks dangerous commands', async () => {
   assert.equal(checkCommandSafety('npm test').ok, true);
   assert.equal(checkCommandSafety('rm -rf /').ok, false);
@@ -299,16 +364,18 @@ test('terminal MCP server runs safe shell commands, reports exit codes, and bloc
 
     const runRes = await client.callTool({
       name: 'run_command',
-      arguments: { command: 'echo hello-terminal', cwd: tmpDir },
+      arguments: { command: 'echo hello-terminal', cwd: tmpDir, shell: 'git-bash' },
     });
     assert.equal(runRes.isError, undefined);
     const runJson = JSON.parse((runRes.content as Array<{ text: string }>)[0].text) as {
       ok: boolean;
       exitCode: number;
       stdout: string;
+      shellKind: string;
     };
     assert.equal(runJson.ok, true);
     assert.equal(runJson.exitCode, 0);
+    assert.equal(runJson.shellKind, 'git-bash');
     assert.match(runJson.stdout, /hello-terminal/);
 
     const failRes = await client.callTool({

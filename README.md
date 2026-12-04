@@ -12,7 +12,7 @@ API Gateway mühendisliği ve kurumsal on-premise sistemler için geliştirilmi�
   4. **`gitlab` (On-Prem GitLab REST API v4 + Lokal Git)**: Proje arama, branch/dosya okuma, token'ı `.git/config`'e kaydetmeden güvenli `clone_project`, salt okunur `git_inspect` ve mutasyon yapan `git_exec`.
   5. **`opensearch` (On-Prem OpenSearch)**: Index listeleme, düzleştirilmiş mapping okuma, log arama ve terms aggregation ile hata analizi.
   6. **`influxdb` (On-Prem InfluxDB v1 / InfluxQL)**: Veritabanı/measurement/tag/field keşfi ve sıkı salt okunur doğrulamalı (`SELECT`/`SHOW` only) metrik sorgulama.
-  7. **`terminal` (Lokal Terminal)**: Onay mekanizmalı (`ask`/`auto`) lokal shell komutları çalıştırma (`run_command`), zaman aşımı koruması, tehlikeli komut engelleme ve kurulu CLI araçlarını keşfetme (`get_environment_info`).
+  7. **`terminal` (Lokal Terminal — Git Bash / PowerShell / CMD / zsh / bash)**: Onay mekanizmalı (`ask`/`auto`) lokal shell komutları çalıştırma (`run_command`), Windows'ta Git Bash otomatik algılama (`TERMINAL_SHELL=auto|git-bash|powershell|cmd`, `TERMINAL_SHELL_PATH`), zaman aşımı koruması, tehlikeli komut engelleme ve kurulu CLI araçlarını keşfetme (`get_environment_info`).
 - **Notlar & System Prompt Yönetimi**: Lokal clone standartları, Jira board/proje eşleşmeleri, OpenSearch/InfluxDB alan notları ve özel system prompt her sohbette asistana otomatik iletilir.
 - **Şeffaf Araç İzleme & Yazma Onayı**:
   - Sohbet içinde çalışan her MCP aracının parametreleri ve çıktıları canlı olarak görüntülenir.
