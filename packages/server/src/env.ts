@@ -39,8 +39,9 @@ export function loadWorkspaceEnv(): void {
 loadWorkspaceEnv();
 
 export function normalizeLiteLLMBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  let trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
+  trimmed = trimmed.replace(/\/chat\/completions$/i, '');
   return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`;
 }
 

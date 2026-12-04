@@ -45,6 +45,21 @@ test('parseLiteLLMStream parses fragmented text deltas and tool_calls', async ()
   assert.equal(result.toolCalls[0].function.arguments, '{"jql":"APIGW-1"}');
 });
 
+test('parseLiteLLMStream falls back cleanly when upstream returns plain JSON', async () => {
+  const jsonBody = JSON.stringify({
+    choices: [
+      {
+        message: { role: 'assistant', content: 'JSON fallback yanıtı' },
+        finish_reason: 'stop',
+      },
+    ],
+  });
+  const deltas: string[] = [];
+  const result = await parseLiteLLMStream(streamFromChunks([jsonBody]), (d) => deltas.push(d));
+  assert.equal(result.content, 'JSON fallback yanıtı');
+  assert.equal(deltas.join(''), 'JSON fallback yanıtı');
+});
+
 test('DataStore persists settings, notes CRUD, and conversations atomically', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-store-'));
   try {
@@ -145,6 +160,82 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
   } finally {
     await mcpManager.closeAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/chat streams SSE events end-to-end without premature close cancellation', async () => {
+  const mockLiteLLM = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.write('data: {"choices":[{"delta":{"content":"Selam! "}}]}\n\n');
+      setTimeout(() => {
+        res.write(
+          'data: {"choices":[{"delta":{"content":"Nasıl yardımcı olabilirim?"},"finish_reason":"stop"}]}\n\n',
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }, 40);
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockLiteLLM.listen(0, '127.0.0.1', resolve));
+  const llmAddr = mockLiteLLM.address();
+  const llmPort = typeof llmAddr === 'object' && llmAddr ? llmAddr.port : 0;
+
+  const prevBase = process.env.LITELLM_BASE_URL;
+  const prevKey = process.env.LITELLM_API_KEY;
+  process.env.LITELLM_BASE_URL = `http://127.0.0.1:${llmPort}`;
+  process.env.LITELLM_API_KEY = 'sk-test';
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-chat-'));
+  const store = new DataStore(tmpDir, 'test-model');
+  await store.init();
+  const mcpManager = new McpManager();
+  const app = createApp({ dataStore: store, mcpManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const conv = await store.createConversation();
+    const res = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: conv.id, message: 'selam' }),
+    });
+    assert.equal(res.status, 200);
+    const rawSse = await res.text();
+    const events = rawSse
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => JSON.parse(line.slice(5).trim()) as { type: string; delta?: string; message?: { content: string } });
+
+    assert.ok(events.some((e) => e.type === 'run_started'), 'expected run_started event');
+    const textCombined = events
+      .filter((e) => e.type === 'text_delta')
+      .map((e) => e.delta)
+      .join('');
+    assert.equal(textCombined, 'Selam! Nasıl yardımcı olabilirim?');
+    const doneEvt = events.find((e) => e.type === 'done');
+    assert.ok(doneEvt, 'expected done event');
+    assert.equal(doneEvt?.message?.content, 'Selam! Nasıl yardımcı olabilirim?');
+  } finally {
+    if (prevBase === undefined) delete process.env.LITELLM_BASE_URL;
+    else process.env.LITELLM_BASE_URL = prevBase;
+    if (prevKey === undefined) delete process.env.LITELLM_API_KEY;
+    else process.env.LITELLM_API_KEY = prevKey;
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => mockLiteLLM.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

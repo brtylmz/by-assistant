@@ -39,8 +39,21 @@ interface StreamChunkPayload {
   choices?: Array<{
     delta?: {
       content?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: Array<{
         index?: number;
+        id?: string;
+        type?: string;
+        function?: {
+          name?: string;
+          arguments?: string;
+        };
+      }>;
+    };
+    message?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: Array<{
         id?: string;
         type?: string;
         function?: {
@@ -53,9 +66,41 @@ interface StreamChunkPayload {
   }>;
 }
 
+function parseNonStreamingCompletion(
+  payload: StreamChunkPayload,
+  onTextDelta?: (delta: string) => void,
+): LiteLLMStreamResult {
+  if (payload.error?.message) {
+    throw new Error(`LiteLLM hatası: ${payload.error.message}`);
+  }
+  const choice = payload.choices?.[0];
+  const msg = choice?.message;
+  const content = msg?.content ?? msg?.reasoning_content ?? '';
+  if (content) {
+    onTextDelta?.(content);
+  }
+  const toolCalls: AccumulatedToolCall[] = (msg?.tool_calls ?? []).map((tc, idx) => ({
+    id: tc.id || `call_${idx}`,
+    type: 'function',
+    function: {
+      name: tc.function?.name ?? '',
+      arguments:
+        typeof tc.function?.arguments === 'string'
+          ? tc.function.arguments
+          : JSON.stringify(tc.function?.arguments ?? {}),
+    },
+  }));
+  return {
+    content,
+    toolCalls,
+    finishReason: choice?.finish_reason ?? null,
+  };
+}
+
 /**
  * Parses an OpenAI-compatible SSE stream (from LiteLLM), invoking onTextDelta
  * incrementally and accumulating fragmented delta.tool_calls by index.
+ * Also handles proxies that ignore stream=true and return a single JSON object.
  */
 export async function parseLiteLLMStream(
   body: ReadableStream<Uint8Array>,
@@ -64,7 +109,10 @@ export async function parseLiteLLMStream(
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+  let rawCaptured = '';
+  let sawSseDataLine = false;
   let content = '';
+  let reasoningFallback = '';
   let finishReason: string | null = null;
   const toolCallsByIndex = new Map<number, AccumulatedToolCall>();
 
@@ -72,6 +120,7 @@ export async function parseLiteLLMStream(
     const line = rawLine.trim();
     if (!line || line.startsWith(':')) return;
     if (!line.startsWith('data:')) return;
+    sawSseDataLine = true;
     const payloadStr = line.slice(5).trim();
     if (!payloadStr || payloadStr === '[DONE]') return;
 
@@ -98,6 +147,8 @@ export async function parseLiteLLMStream(
     if (typeof delta.content === 'string' && delta.content.length > 0) {
       content += delta.content;
       onTextDelta?.(delta.content);
+    } else if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+      reasoningFallback += delta.reasoning_content;
     }
 
     if (Array.isArray(delta.tool_calls)) {
@@ -128,7 +179,11 @@ export async function parseLiteLLMStream(
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    const chunk = decoder.decode(value, { stream: true });
+    buffer += chunk;
+    if (!sawSseDataLine && rawCaptured.length < 200_000) {
+      rawCaptured += chunk;
+    }
 
     let newlineIdx = buffer.indexOf('\n');
     while (newlineIdx !== -1) {
@@ -139,16 +194,35 @@ export async function parseLiteLLMStream(
     }
   }
 
-  buffer += decoder.decode();
+  const tail = decoder.decode();
+  buffer += tail;
+  if (!sawSseDataLine && rawCaptured.length < 200_000) {
+    rawCaptured += tail;
+  }
   if (buffer.trim()) {
     for (const line of buffer.split(/\r?\n/)) {
       processLine(line);
     }
   }
 
+  // Fallback if upstream ignored stream=true and returned a plain JSON response
+  if (!sawSseDataLine && rawCaptured.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawCaptured.trim()) as StreamChunkPayload;
+      return parseNonStreamingCompletion(parsed, onTextDelta);
+    } catch {
+      // fall through
+    }
+  }
+
   const toolCalls = Array.from(toolCallsByIndex.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, tc]) => tc);
+
+  if (!content && reasoningFallback && toolCalls.length === 0) {
+    content = reasoningFallback;
+    onTextDelta?.(reasoningFallback);
+  }
 
   return { content, toolCalls, finishReason };
 }
@@ -167,8 +241,10 @@ export async function callLiteLLMChatStream(params: {
     );
   }
 
+  const model = params.model || cfg.defaultModel;
+  const endpoint = `${cfg.apiBase}/chat/completions`;
   const body: Record<string, unknown> = {
-    model: params.model || cfg.defaultModel,
+    model,
     messages: params.messages,
     stream: true,
     temperature: 0.2,
@@ -178,12 +254,17 @@ export async function callLiteLLMChatStream(params: {
     body.tool_choice = 'auto';
   }
 
-  const res = await onPremFetch(`${cfg.apiBase}/chat/completions`, {
+  const startedAt = Date.now();
+  console.log(
+    `[litellm] POST ${endpoint} | model=${model} | messages=${params.messages.length} | tools=${params.tools.length}`,
+  );
+
+  const res = await onPremFetch(endpoint, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${cfg.apiKey}`,
       'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
+      Accept: 'text/event-stream, application/json',
     },
     body: JSON.stringify(body),
     timeoutMs: 180_000,
@@ -192,16 +273,34 @@ export async function callLiteLLMChatStream(params: {
 
   if (!res.ok) {
     const errText = await res.text();
+    console.error(`[litellm] HTTP ${res.status} (${Date.now() - startedAt}ms): ${errText.slice(0, 500)}`);
     throw new Error(
-      `LiteLLM HTTP ${res.status} ${res.statusText}: ${errText.slice(0, 500)}`,
+      `LiteLLM HTTP ${res.status} ${res.statusText} (${endpoint}, model=${model}): ${errText.slice(0, 500)}`,
     );
+  }
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.includes('application/json')) {
+    const json = (await res.json()) as StreamChunkPayload;
+    const parsed = parseNonStreamingCompletion(json, params.onTextDelta);
+    console.log(
+      `[litellm] JSON yanıt tamamlandı (${Date.now() - startedAt}ms) | chars=${parsed.content.length} | toolCalls=${parsed.toolCalls.length}`,
+    );
+    return parsed;
   }
 
   if (!res.body) {
     throw new Error('LiteLLM yanıt gövdesi boş döndü.');
   }
 
-  return parseLiteLLMStream(res.body as unknown as ReadableStream<Uint8Array>, params.onTextDelta);
+  const streamed = await parseLiteLLMStream(
+    res.body as unknown as ReadableStream<Uint8Array>,
+    params.onTextDelta,
+  );
+  console.log(
+    `[litellm] SSE yanıt tamamlandı (${Date.now() - startedAt}ms) | chars=${streamed.content.length} | toolCalls=${streamed.toolCalls.length}`,
+  );
+  return streamed;
 }
 
 export async function fetchLiteLLMModels(): Promise<{

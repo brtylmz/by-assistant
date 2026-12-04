@@ -149,6 +149,7 @@ export function App() {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let receivedTerminalEvent = false;
 
     try {
       await streamChat(
@@ -231,6 +232,7 @@ export function App() {
               );
               break;
             case 'done':
+              receivedTerminalEvent = true;
               setMessages((prev) => [...prev, event.message]);
               setStreamingMessage(null);
               setPendingApproval(null);
@@ -242,6 +244,7 @@ export function App() {
               });
               break;
             case 'error':
+              receivedTerminalEvent = true;
               setErrorBanner(event.error);
               setStreamingMessage(null);
               setPendingApproval(null);
@@ -252,14 +255,20 @@ export function App() {
         },
         controller.signal,
       );
+      if (!receivedTerminalEvent && !controller.signal.aborted) {
+        setErrorBanner(
+          'Sunucu bağlantısı yanıt tamamlanmadan kapandı. Lütfen sunucu terminal loglarını kontrol edin.',
+        );
+        getConversation(convId!).then((c) => setMessages(c.messages)).catch(() => {});
+      }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         setErrorBanner(err instanceof Error ? err.message : String(err));
       }
+    } finally {
       setStreamingMessage(null);
       setPendingApproval(null);
       setActiveRunId(null);
-    } finally {
       abortRef.current = null;
     }
   };

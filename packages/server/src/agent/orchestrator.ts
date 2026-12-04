@@ -425,6 +425,7 @@ export class AgentOrchestrator {
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
+      console.error(`[orchestrator] Sohbet hatası (runId=${runId}):`, errorMessage);
       if (accumulatedText || toolCallsTrace.length > 0) {
         const partialMsg: ChatMessage = {
           id: assistantMsgId,

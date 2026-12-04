@@ -53,6 +53,7 @@ function createStarterNotes(nowIso: string): UserNote[] {
 
 interface PersistedConfig {
   settings: AppSettings;
+  activeModelCustomized?: boolean;
   notes: UserNote[];
 }
 
@@ -91,10 +92,14 @@ export class DataStore {
       const rawCfg = await fs.readFile(this.configPath, 'utf8');
       const parsed = JSON.parse(rawCfg) as Partial<PersistedConfig>;
       if (parsed.settings) {
+        this.config.activeModelCustomized = Boolean(parsed.activeModelCustomized);
         this.config.settings = {
           systemPrompt: parsed.settings.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
           approvalMode: parsed.settings.approvalMode === 'auto' ? 'auto' : 'ask',
-          activeModel: parsed.settings.activeModel || this.config.settings.activeModel,
+          activeModel:
+            this.config.activeModelCustomized && parsed.settings.activeModel
+              ? parsed.settings.activeModel
+              : this.config.settings.activeModel,
         };
       }
       if (Array.isArray(parsed.notes)) {
@@ -131,6 +136,9 @@ export class DataStore {
   }
 
   async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    if (typeof patch.activeModel === 'string' && patch.activeModel.trim()) {
+      this.config.activeModelCustomized = true;
+    }
     this.config.settings = {
       systemPrompt:
         typeof patch.systemPrompt === 'string'

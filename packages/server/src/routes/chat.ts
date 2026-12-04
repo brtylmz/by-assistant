@@ -71,15 +71,22 @@ export function createChatRouter(
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.socket?.setNoDelay(true);
     res.flushHeaders?.();
 
     let activeRunId: string | null = null;
     let clientClosed = false;
 
-    req.on('close', () => {
-      clientClosed = true;
-      if (activeRunId && !res.writableEnded) {
-        orchestrator.cancelRun(activeRunId);
+    // IMPORTANT: Listen on `res` (not `req`). In Node 16+, `req` emits 'close'
+    // immediately after express.json() finishes reading the POST body.
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        clientClosed = true;
+        if (activeRunId) {
+          console.log(`[chat] İstemci bağlantıyı kapattı, çalışma iptal ediliyor: ${activeRunId}`);
+          orchestrator.cancelRun(activeRunId);
+        }
       }
     });
 
