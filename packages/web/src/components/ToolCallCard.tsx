@@ -23,6 +23,7 @@ const SERVER_BADGE_STYLES: Record<string, string> = {
   influxdb: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
   terminal: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   outlook: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  browser: 'bg-pink-500/15 text-pink-300 border-pink-500/30',
   assistant: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
 };
 

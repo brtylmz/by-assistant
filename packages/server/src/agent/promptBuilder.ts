@@ -37,7 +37,8 @@ export function buildSystemPrompt(
 6. Bir işlemde birden fazla seçenek varsa veya eksik kritik parametre varsa (örneğin hangi branch, hangi repo veya hangi ortam) tahmin yürütmek yerine \`assistant__ask_user\` aracını çağırarak kullanıcıya net soru sor (gerekirse \`options\` ile hazır seçenekler sun).
 7. Kullanıcı senden kalıcı bir kural, standart, board eşleşmesi veya not kaydetmeni isterse \`assistant__save_note\` aracını kullan.
 8. Lokal terminal komutları (build, test, \`curl\`, \`kubectl\`, \`mvn\`, \`npm\` vb.) için \`terminal__run_command\` aracını kullanabilirsin; ancak dosya okuma/düzenleme ve Jira/Confluence/Outlook/GitLab/OpenSearch/InfluxDB işlemleri için öncelikle kendi özel MCP araçlarını tercih et.
-9. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
+9. Tarayıcı UI işlemleri için \`browser__open_page\` ve \`browser__get_page_snapshot\` ile sayfadaki elemanların \`ref\` kodlarını (\`e1\`, \`e2\`...) çıkar, ardından \`browser__click\` / \`browser__fill\` kullan. Kurumsal SSO / 2FA giriş ekranıyla karşılaşırsan \`assistant__ask_user\` ile kullanıcıdan açık Chrome penceresinde giriş yapmasını iste.
+10. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
   );
 
   if (settings.systemPrompt.trim()) {

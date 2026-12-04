@@ -171,6 +171,25 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       writeTools: [],
       defaultRisk: 'read',
     },
+    {
+      id: 'browser',
+      label: 'Chrome Tarayıcı Otomasyonu',
+      description:
+        'Mevcut Chrome/Edge üzerinden sayfa inceleme, tıklama, form doldurma ve ekran görüntüsü alma.',
+      ...resolveBuiltinMcpLaunch('browser'),
+      requiredEnvVars: [],
+      readTools: [
+        'list_tabs',
+        'select_tab',
+        'open_page',
+        'get_page_snapshot',
+        'get_page_text',
+        'take_screenshot',
+        'get_console_errors',
+      ],
+      writeTools: ['click', 'fill', 'select_option', 'press_key', 'close_browser'],
+      defaultRisk: 'write',
+    },
   ];
 
   const customConfigPath = path.join(WORKSPACE_ROOT, 'mcp-servers.json');

@@ -7,6 +7,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import {
+  detectBrowserExecutable,
+  resolveBrowserConfig,
+} from '../src/browser/index.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
 import {
   buildOutlookPowerShellScript,
@@ -62,7 +66,7 @@ test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', 
   );
 });
 
-test('all 8 built-in MCP servers complete stdio handshake and listTools()', async () => {
+test('all 9 built-in MCP servers complete stdio handshake and listTools()', async () => {
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
     ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
@@ -72,6 +76,7 @@ test('all 8 built-in MCP servers complete stdio handshake and listTools()', asyn
     ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
     ['terminal', ['get_environment_info', 'run_command']],
     ['outlook', ['get_mailbox_info', 'list_folders', 'search_emails', 'get_email']],
+    ['browser', ['list_tabs', 'select_tab', 'open_page', 'get_page_snapshot', 'get_page_text', 'take_screenshot', 'get_console_errors', 'click', 'fill', 'select_option', 'press_key', 'close_browser']],
   ];
 
   for (const [folder, toolNames] of expected) {
@@ -426,4 +431,59 @@ test('outlook MCP helpers parse local dates and generate strictly read-only Powe
   const searchScript = buildOutlookPowerShellScript('search_emails');
   assert.match(searchScript, /Sort\("\[ReceivedTime\]", \$true\)/);
   assert.match(searchScript, /\$r\.Type -ne 1/);
+});
+
+test('browser MCP helpers detect Chrome/Edge executables and resolve config', () => {
+  const winChrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  assert.equal(
+    detectBrowserExecutable({
+      platform: 'win32',
+      env: { ProgramFiles: 'C:\\Program Files' },
+      existsSyncFn: (p) => p === winChrome,
+    }),
+    winChrome,
+  );
+
+  const winEdge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  assert.equal(
+    detectBrowserExecutable({
+      platform: 'win32',
+      env: { 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+      existsSyncFn: (p) => p === winEdge,
+    }),
+    winEdge,
+  );
+
+  const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  assert.equal(
+    detectBrowserExecutable({
+      platform: 'darwin',
+      env: {},
+      existsSyncFn: (p) => p === macChrome,
+    }),
+    macChrome,
+  );
+
+  assert.equal(
+    detectBrowserExecutable({
+      platform: 'win32',
+      env: { BROWSER_EXECUTABLE_PATH: 'D:\\Custom\\chrome.exe' },
+      existsSyncFn: () => false,
+    }),
+    'D:\\Custom\\chrome.exe',
+  );
+
+  const cfg = resolveBrowserConfig(
+    {
+      BROWSER_CDP_URL: 'http://127.0.0.1:9222',
+      ALLOW_INSECURE_TLS: 'true',
+      BROWSER_HEADLESS: 'true',
+    },
+    'darwin',
+    () => false,
+  );
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.cdpUrl, 'http://127.0.0.1:9222');
+  assert.equal(cfg.ignoreHTTPSErrors, true);
+  assert.equal(cfg.headless, true);
 });

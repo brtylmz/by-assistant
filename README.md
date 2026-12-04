@@ -5,7 +5,7 @@ API Gateway mühendisliği ve kurumsal on-premise sistemler için geliştirilmi�
 ## Özellikler
 
 - **LiteLLM Entegrasyonu**: Şirket içi LiteLLM gateway'ine API key ile bağlanır, akış (streaming) yanıt verir ve arayüzden model değiştirilebilir.
-- **8 Dahili Stdio MCP Sunucusu (`@modelcontextprotocol/sdk`)**:
+- **9 Dahili Stdio MCP Sunucusu (`@modelcontextprotocol/sdk`)**:
   1. **`filesystem`**: Lokal dizin listeleme, dosya okuma, dosya/içerik arama, yazma ve hedefli düzenleme (`FS_ALLOWED_DIRS` ile dizin kısıtlama desteği).
   2. **`jira` (On-Prem Jira Server / DC — REST API v2)**: Bana atanmış kartlar, `.env` takım filtresi (`JIRA_TEAM_FILTER_JQL` veya `JIRA_TEAM_FILTER_ID`) üzerinden API Gateway ticketlarını getirme, JQL arama, kart detayı, yeni kart açma ve yorum ekleme (PAT ve Basic Auth destekli).
   3. **`confluence` (On-Prem Confluence Server / DC — REST API v1)**: CQL/metin araması, sayfa içeriğini okunabilir düz metne çevirerek getirme, space ve alt sayfa listeleme.
@@ -14,6 +14,7 @@ API Gateway mühendisliği ve kurumsal on-premise sistemler için geliştirilmi�
   6. **`influxdb` (On-Prem InfluxDB v1 / InfluxQL)**: Veritabanı/measurement/tag/field keşfi ve sıkı salt okunur doğrulamalı (`SELECT`/`SHOW` only) metrik sorgulama.
   7. **`terminal` (Lokal Terminal — Git Bash / PowerShell / CMD / zsh / bash)**: Onay mekanizmalı (`ask`/`auto`) lokal shell komutları çalıştırma (`run_command`), Windows'ta Git Bash otomatik algılama (`TERMINAL_SHELL=auto|git-bash|powershell|cmd`, `TERMINAL_SHELL_PATH`), zaman aşımı koruması, tehlikeli komut engelleme ve kurulu CLI araçlarını keşfetme (`get_environment_info`).
   8. **`outlook` (Windows Classic Outlook COM — Salt Okunur)**: Açık olan şirket Outlook oturumundan yalnızca okuma amaçlı mail listeleme, tarih/saat aralığı (`received_after`), doğrudan `To` filtresi (`only_direct_to`), konu/gönderen/anahtar kelime araması ve mail içeriği okuma (mail gönderme/silme yoktur).
+  9. **`browser` (Chrome / Edge UI Otomasyonu — `playwright-core`)**: Ekstra tarayıcı indirmeden sistemdeki Chrome/Edge'i (veya `BROWSER_CDP_URL` ile açık Chrome'u) kullanarak sayfa açma, etkileşimli eleman snapshot'ı (`get_page_snapshot`), tıklama (`click`), form doldurma (`fill`), ekran görüntüsü (`take_screenshot`) ve konsol hatalarını okuma (`get_console_errors`).
 - **Notlar & System Prompt Yönetimi**: Lokal clone standartları, Jira board/proje eşleşmeleri, OpenSearch/InfluxDB alan notları ve özel system prompt her sohbette asistana otomatik iletilir.
 - **Şeffaf Araç İzleme & Yazma Onayı**:
   - Sohbet içinde çalışan her MCP aracının parametreleri ve çıktıları canlı olarak görüntülenir.
