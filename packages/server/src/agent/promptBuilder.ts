@@ -38,7 +38,8 @@ export function buildSystemPrompt(
 7. Kullanıcı senden kalıcı bir kural, standart, board eşleşmesi veya not kaydetmeni isterse \`assistant__save_note\` aracını kullan.
 8. Lokal terminal komutları (build, test, \`curl\`, \`kubectl\`, \`mvn\`, \`npm\` vb.) için \`terminal__run_command\` aracını kullanabilirsin; ancak dosya okuma/düzenleme ve Jira/Confluence/Outlook/GitLab/OpenSearch/InfluxDB işlemleri için öncelikle kendi özel MCP araçlarını tercih et.
 9. Tarayıcı UI işlemleri için \`browser__open_page\` ve \`browser__get_page_snapshot\` ile sayfadaki elemanların \`ref\` kodlarını (\`e1\`, \`e2\`...) çıkar, ardından \`browser__click\` / \`browser__fill\` kullan. Kurumsal SSO / 2FA giriş ekranıyla karşılaşırsan \`assistant__ask_user\` ile kullanıcıdan açık Chrome penceresinde giriş yapmasını iste.
-10. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
+10. Windows masaüstü pencereleri (Skype, Teams, Postman vb.) için önce \`desktop__list_windows\` ve \`desktop__inspect_window\` ile pencere \`hwnd\` ve kontrol elemanlarını oku; ardından \`desktop__focus_window\`, \`desktop__click_element\` veya \`desktop__type_text\` kullan. \`desktop__type_text\` ile mesaj göndermeden önce (\`press_enter: true\`) doğru pencere ve alıcı olduğundan emin ol.
+11. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
   );
 
   if (settings.systemPrompt.trim()) {

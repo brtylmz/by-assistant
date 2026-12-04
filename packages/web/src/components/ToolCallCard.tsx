@@ -24,6 +24,7 @@ const SERVER_BADGE_STYLES: Record<string, string> = {
   terminal: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   outlook: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   browser: 'bg-pink-500/15 text-pink-300 border-pink-500/30',
+  desktop: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
   assistant: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
 };
 

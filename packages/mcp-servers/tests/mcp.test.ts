@@ -11,6 +11,7 @@ import {
   detectBrowserExecutable,
   resolveBrowserConfig,
 } from '../src/browser/index.js';
+import { buildDesktopPowerShellScript } from '../src/desktop/index.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
 import {
   buildOutlookPowerShellScript,
@@ -66,7 +67,7 @@ test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', 
   );
 });
 
-test('all 9 built-in MCP servers complete stdio handshake and listTools()', async () => {
+test('all 10 built-in MCP servers complete stdio handshake and listTools()', async () => {
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
     ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
@@ -77,6 +78,7 @@ test('all 9 built-in MCP servers complete stdio handshake and listTools()', asyn
     ['terminal', ['get_environment_info', 'run_command']],
     ['outlook', ['get_mailbox_info', 'list_folders', 'search_emails', 'get_email']],
     ['browser', ['list_tabs', 'select_tab', 'open_page', 'get_page_snapshot', 'get_page_text', 'take_screenshot', 'get_console_errors', 'click', 'fill', 'select_option', 'press_key', 'close_browser']],
+    ['desktop', ['list_windows', 'inspect_window', 'capture_screenshot', 'focus_window', 'click_element', 'type_text', 'send_keys']],
   ];
 
   for (const [folder, toolNames] of expected) {
@@ -486,4 +488,25 @@ test('browser MCP helpers detect Chrome/Edge executables and resolve config', ()
   assert.equal(cfg.cdpUrl, 'http://127.0.0.1:9222');
   assert.equal(cfg.ignoreHTTPSErrors, true);
   assert.equal(cfg.headless, true);
+});
+
+test('desktop MCP helpers generate Windows UI Automation & Win32 PowerShell scripts', () => {
+  for (const action of [
+    'list_windows',
+    'inspect_window',
+    'focus_window',
+    'click_element',
+    'type_text',
+    'send_keys',
+    'capture_screenshot',
+  ] as const) {
+    const script = buildDesktopPowerShellScript(action);
+    assert.match(script, /\[System\.Text\.Encoding\]::UTF8/);
+    assert.match(script, /UIAutomationClient/);
+    assert.match(script, /SetForegroundWindow/);
+  }
+
+  assert.match(buildDesktopPowerShellScript('click_element'), /mouse_event/);
+  assert.match(buildDesktopPowerShellScript('type_text'), /Clipboard\]::SetText/);
+  assert.match(buildDesktopPowerShellScript('capture_screenshot'), /CopyFromScreen/);
 });

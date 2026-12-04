@@ -190,6 +190,17 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       writeTools: ['click', 'fill', 'select_option', 'press_key', 'close_browser'],
       defaultRisk: 'write',
     },
+    {
+      id: 'desktop',
+      label: 'Windows Masaüstü & Pencere Otomasyonu',
+      description:
+        'Windows pencereleri arasında geçiş, pencere metni/eleman okuma, butona tıklama ve mesaj yazma (Skype, Teams vb.).',
+      ...resolveBuiltinMcpLaunch('desktop'),
+      requiredEnvVars: [],
+      readTools: ['list_windows', 'inspect_window', 'capture_screenshot'],
+      writeTools: ['focus_window', 'click_element', 'type_text', 'send_keys'],
+      defaultRisk: 'write',
+    },
   ];
 
   const customConfigPath = path.join(WORKSPACE_ROOT, 'mcp-servers.json');

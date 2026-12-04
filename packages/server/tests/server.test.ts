@@ -143,7 +143,7 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
       servers: Array<{ id: string; tools: Array<{ name: string; risk: string }> }>;
     };
     const ids = mcpJson.servers.map((s) => s.id);
-    for (const expectedId of ['filesystem', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'terminal', 'outlook', 'browser']) {
+    for (const expectedId of ['filesystem', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'terminal', 'outlook', 'browser', 'desktop']) {
       assert.ok(ids.includes(expectedId), `Missing server ${expectedId}`);
     }
     const outlookServer = mcpJson.servers.find((s) => s.id === 'outlook');
@@ -156,6 +156,16 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
     assert.equal(browserServer.tools.find((t) => t.name === 'get_page_snapshot')?.risk, 'read');
     assert.equal(browserServer.tools.find((t) => t.name === 'click')?.risk, 'write');
     assert.equal(browserServer.tools.find((t) => t.name === 'fill')?.risk, 'write');
+
+    const desktopServer = mcpJson.servers.find((s) => s.id === 'desktop');
+    assert.ok(desktopServer);
+    assert.equal(desktopServer.tools.find((t) => t.name === 'list_windows')?.risk, 'read');
+    assert.equal(desktopServer.tools.find((t) => t.name === 'inspect_window')?.risk, 'read');
+    assert.equal(desktopServer.tools.find((t) => t.name === 'capture_screenshot')?.risk, 'read');
+    assert.equal(desktopServer.tools.find((t) => t.name === 'focus_window')?.risk, 'write');
+    assert.equal(desktopServer.tools.find((t) => t.name === 'click_element')?.risk, 'write');
+    assert.equal(desktopServer.tools.find((t) => t.name === 'type_text')?.risk, 'write');
+    assert.equal(desktopServer.tools.find((t) => t.name === 'send_keys')?.risk, 'write');
 
     const noteRes = await fetch(`${baseUrl}/api/notes`, {
       method: 'POST',
