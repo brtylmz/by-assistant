@@ -8,7 +8,7 @@ API Gateway mühendisliği ve kurumsal on-premise sistemler için geliştirilmi�
 - **10 Dahili Stdio MCP Sunucusu (`@modelcontextprotocol/sdk`)**:
   1. **`filesystem`**: Lokal dizin listeleme, dosya okuma, dosya/içerik arama, yazma ve hedefli düzenleme (`FS_ALLOWED_DIRS` ile dizin kısıtlama desteği).
   2. **`jira` (On-Prem Jira Server / DC — REST API v2)**: Bana atanmış kartlar, `.env` takım filtresi (`JIRA_TEAM_FILTER_JQL` veya `JIRA_TEAM_FILTER_ID`) üzerinden API Gateway ticketlarını getirme, JQL arama, kart detayı, yeni kart açma ve yorum ekleme (PAT ve Basic Auth destekli).
-  3. **`confluence` (On-Prem Confluence Server / DC — REST API v1)**: CQL/metin araması, sayfa içeriğini okunabilir düz metne çevirerek getirme, space ve alt sayfa listeleme.
+  3. **`confluence` (On-Prem Confluence Server / DC — REST API v1)**: CQL/metin araması, sayfa içeriğini okunabilir düz metne çevirerek getirme, space/alt sayfa listeleme, yeni sayfa açma (`create_page`) ve mevcut sayfayı güncelleme/sonuna ekleme (`update_page`).
   4. **`gitlab` (On-Prem GitLab REST API v4 + Lokal Git)**: Proje arama, branch/dosya okuma, token'ı `.git/config`'e kaydetmeden güvenli `clone_project`, salt okunur `git_inspect` ve mutasyon yapan `git_exec`.
   5. **`opensearch` (On-Prem OpenSearch)**: Index listeleme, düzleştirilmiş mapping okuma, log arama ve terms aggregation ile hata analizi.
   6. **`influxdb` (On-Prem InfluxDB v1 / InfluxQL)**: Veritabanı/measurement/tag/field keşfi ve sıkı salt okunur doğrulamalı (`SELECT`/`SHOW` only) metrik sorgulama.

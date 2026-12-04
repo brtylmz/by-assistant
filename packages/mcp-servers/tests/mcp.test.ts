@@ -11,6 +11,7 @@ import {
   detectBrowserExecutable,
   resolveBrowserConfig,
 } from '../src/browser/index.js';
+import { toConfluenceStorageHtml } from '../src/confluence/index.js';
 import { buildDesktopPowerShellScript } from '../src/desktop/index.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
 import {
@@ -71,7 +72,7 @@ test('all 10 built-in MCP servers complete stdio handshake and listTools()', asy
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
     ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
-    ['confluence', ['search_pages', 'get_page', 'list_spaces', 'get_page_children']],
+    ['confluence', ['search_pages', 'get_page', 'list_spaces', 'get_page_children', 'create_page', 'update_page']],
     ['gitlab', ['search_projects', 'get_project', 'list_branches', 'get_repo_file', 'git_inspect', 'clone_project', 'git_exec']],
     ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
     ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
@@ -202,6 +203,60 @@ test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HT
       return;
     }
 
+    if (req.method === 'GET' && url.startsWith('/rest/api/content/555')) {
+      res.end(
+        JSON.stringify({
+          id: '555',
+          title: 'APIGW Runbook',
+          space: { key: 'APIGW' },
+          version: { number: 3 },
+          body: { storage: { value: '<p>Mevcut icerik</p>' } },
+          _links: { webui: '/display/APIGW/APIGW+Runbook' },
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && url === '/rest/api/content') {
+      res.end(
+        JSON.stringify({
+          id: '777',
+          title: 'Yeni APIGW Notu',
+          space: { key: 'APIGW' },
+          version: { number: 1 },
+          _links: { webui: '/display/APIGW/Yeni+APIGW+Notu' },
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'PUT' && url === '/rest/api/content/555') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk.toString();
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as {
+          title: string;
+          version: { number: number };
+          body: { storage: { value: string } };
+        };
+        assert.equal(parsed.version.number, 4);
+        assert.match(parsed.body.storage.value, /Mevcut icerik/);
+        assert.match(parsed.body.storage.value, /Eklenen bolum/);
+        res.end(
+          JSON.stringify({
+            id: '555',
+            title: parsed.title,
+            space: { key: 'APIGW' },
+            version: { number: parsed.version.number },
+            _links: { webui: '/display/APIGW/APIGW+Runbook' },
+          }),
+        );
+      });
+      return;
+    }
+
     if (req.method === 'GET' && url.startsWith('/query')) {
       res.end(
         JSON.stringify({
@@ -286,6 +341,42 @@ test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HT
       assert.match(qText, /124\.5/);
     } finally {
       await influxClient.close();
+    }
+
+    const storageHtml = toConfluenceStorageHtml('# Baslik\n\n- Madde **1**\n\n```\na < b & c\n```', 'markdown');
+    assert.match(storageHtml, /<h1>Baslik<\/h1>/);
+    assert.match(storageHtml, /<ul>\s*<li>Madde <strong>1<\/strong><\/li>\s*<\/ul>/);
+    assert.match(storageHtml, /a &lt; b &amp; c/);
+
+    const confluenceClient = await connectMcp('confluence', {
+      CONFLUENCE_BASE_URL: mockUrl,
+      CONFLUENCE_AUTH_TYPE: 'pat',
+      CONFLUENCE_API_TOKEN: 'conf-pat',
+    });
+    try {
+      const createdRes = await confluenceClient.callTool({
+        name: 'create_page',
+        arguments: {
+          space_key: 'APIGW',
+          title: 'Yeni APIGW Notu',
+          content: '# Merhaba\n\nTest icerik',
+        },
+      });
+      const createdText = (createdRes.content as Array<{ text: string }>)[0].text;
+      assert.match(createdText, /"id": "777"/);
+
+      const updatedRes = await confluenceClient.callTool({
+        name: 'update_page',
+        arguments: {
+          page_id: '555',
+          content: '## Eklenen bolum',
+          mode: 'append',
+        },
+      });
+      const updatedText = (updatedRes.content as Array<{ text: string }>)[0].text;
+      assert.match(updatedText, /"newVersion": 4/);
+    } finally {
+      await confluenceClient.close();
     }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

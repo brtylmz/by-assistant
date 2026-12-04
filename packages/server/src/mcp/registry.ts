@@ -101,7 +101,8 @@ export function loadMcpRegistry(): McpServerDefinition[] {
     {
       id: 'confluence',
       label: 'On-Prem Confluence',
-      description: 'Confluence dokümanlarında CQL/metin araması ve sayfa okuma.',
+      description:
+        'Confluence dokümanlarında arama, sayfa okuma, yeni sayfa oluşturma ve sayfa güncelleme.',
       ...resolveBuiltinMcpLaunch('confluence'),
       requiredEnvVars: ['CONFLUENCE_BASE_URL'],
       authEnvAlternatives: [
@@ -109,8 +110,8 @@ export function loadMcpRegistry(): McpServerDefinition[] {
         ['CONFLUENCE_USERNAME', 'CONFLUENCE_PASSWORD'],
       ],
       readTools: ['search_pages', 'get_page', 'list_spaces', 'get_page_children'],
-      writeTools: [],
-      defaultRisk: 'read',
+      writeTools: ['create_page', 'update_page'],
+      defaultRisk: 'write',
     },
     {
       id: 'gitlab',

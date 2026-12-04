@@ -150,6 +150,13 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
     assert.ok(outlookServer);
     assert.ok(outlookServer.tools.every((t) => t.risk === 'read'));
 
+    const confluenceServer = mcpJson.servers.find((s) => s.id === 'confluence');
+    assert.ok(confluenceServer);
+    assert.equal(confluenceServer.tools.find((t) => t.name === 'search_pages')?.risk, 'read');
+    assert.equal(confluenceServer.tools.find((t) => t.name === 'get_page')?.risk, 'read');
+    assert.equal(confluenceServer.tools.find((t) => t.name === 'create_page')?.risk, 'write');
+    assert.equal(confluenceServer.tools.find((t) => t.name === 'update_page')?.risk, 'write');
+
     const browserServer = mcpJson.servers.find((s) => s.id === 'browser');
     assert.ok(browserServer);
     assert.equal(browserServer.tools.find((t) => t.name === 'open_page')?.risk, 'read');

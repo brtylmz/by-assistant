@@ -17,6 +17,110 @@ import {
   resolveOnPremAuthHeaders,
 } from '../common.js';
 
+function escapeXml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatInlineMarkdown(line: string): string {
+  const escaped = escapeXml(line);
+  return escaped
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
+/**
+ * Converts plain text, lightweight markdown, or raw XHTML storage markup into
+ * Confluence Server/DC storage XHTML.
+ */
+export function toConfluenceStorageHtml(
+  content: string,
+  format: 'storage' | 'markdown' | 'text' = 'markdown',
+): string {
+  const trimmed = content.trim();
+  if (!trimmed) return '<p></p>';
+  if (format === 'storage') {
+    return trimmed;
+  }
+  if (format === 'text') {
+    return trimmed
+      .split(/\n{2,}/)
+      .map((para) => `<p>${escapeXml(para).replace(/\n/g, '<br />')}</p>`)
+      .join('\n');
+  }
+
+  // markdown -> Confluence XHTML storage
+  const lines = trimmed.split(/\r?\n/);
+  const out: string[] = [];
+  let inCodeBlock = false;
+  let codeLines: string[] = [];
+  let inList = false;
+
+  const closeList = () => {
+    if (inList) {
+      out.push('</ul>');
+      inList = false;
+    }
+  };
+
+  for (const rawLine of lines) {
+    if (rawLine.trimStart().startsWith('```')) {
+      closeList();
+      if (!inCodeBlock) {
+        inCodeBlock = true;
+        codeLines = [];
+      } else {
+        out.push(`<pre><code>${escapeXml(codeLines.join('\n'))}</code></pre>`);
+        inCodeBlock = false;
+        codeLines = [];
+      }
+      continue;
+    }
+
+    if (inCodeBlock) {
+      codeLines.push(rawLine);
+      continue;
+    }
+
+    const line = rawLine.trim();
+    if (!line) {
+      closeList();
+      continue;
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      closeList();
+      const level = headingMatch[1].length;
+      out.push(`<h${level}>${formatInlineMarkdown(headingMatch[2])}</h${level}>`);
+      continue;
+    }
+
+    const listMatch = /^[-*]\s+(.+)$/.exec(line);
+    if (listMatch) {
+      if (!inList) {
+        out.push('<ul>');
+        inList = true;
+      }
+      out.push(`<li>${formatInlineMarkdown(listMatch[1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    out.push(`<p>${formatInlineMarkdown(line)}</p>`);
+  }
+
+  closeList();
+  if (inCodeBlock) {
+    out.push(`<pre><code>${escapeXml(codeLines.join('\n'))}</code></pre>`);
+  }
+
+  return out.join('\n');
+}
+
 function getConfluenceConfig() {
   const missing = requireEnvVars(['CONFLUENCE_BASE_URL'], 'On-Prem Confluence');
   if (missing) {
@@ -26,6 +130,7 @@ function getConfluenceConfig() {
   const headers = {
     ...resolveOnPremAuthHeaders('CONFLUENCE'),
     Accept: 'application/json',
+    'Content-Type': 'application/json',
   };
   return { baseUrl, headers };
 }
@@ -48,6 +153,22 @@ interface ConfluenceSearchResponse {
     space?: { key: string; name?: string };
     _links?: { webui?: string };
   }>;
+}
+
+interface ConfluencePageDetail {
+  id: string;
+  title: string;
+  space?: { key: string; name?: string };
+  version?: { number?: number; when?: string; by?: { displayName?: string } };
+  ancestors?: Array<{ id: string; title: string }>;
+  body?: { storage?: { value?: string } };
+  _links?: { webui?: string };
+}
+
+function resolvePageUrl(baseUrl: string, id: string, webui?: string): string {
+  if (!webui) return `${baseUrl}/pages/viewpage.action?pageId=${id}`;
+  if (webui.startsWith('http')) return webui;
+  return `${baseUrl}${webui.startsWith('/') ? '' : '/'}${webui}`;
 }
 
 export function createConfluenceServer(): McpServer {
@@ -90,18 +211,13 @@ export function createConfluenceServer(): McpServer {
           const title = item.content?.title ?? item.title ?? '';
           const space = item.content?.space?.key ?? item.space?.key;
           const webui = item.content?._links?.webui ?? item._links?.webui ?? item.url ?? '';
-          const fullUrl = webui.startsWith('http')
-            ? webui
-            : webui
-              ? `${baseUrl}${webui.startsWith('/') ? '' : '/'}${webui}`
-              : `${baseUrl}/pages/viewpage.action?pageId=${id}`;
 
           return {
             id,
             title,
             space,
             excerpt: stripHtmlToText(item.excerpt ?? '', 500),
-            url: fullUrl,
+            url: resolvePageUrl(baseUrl, id, webui),
           };
         });
 
@@ -114,26 +230,25 @@ export function createConfluenceServer(): McpServer {
 
   server.tool(
     'get_page',
-    'ID si verilen Confluence sayfasının tam içeriğini okunabilir metin olarak getirir (read).',
+    'ID si verilen Confluence sayfasının içeriğini ve sürüm bilgisini getirir (read).',
     {
       page_id: z.string().describe('Confluence sayfa ID'),
+      include_raw_storage: z
+        .boolean()
+        .default(false)
+        .describe('true ise ham XHTML storage içeriğini de döner (karmaşık güncellemeler için)'),
     },
-    async ({ page_id }) => {
+    async ({ page_id, include_raw_storage }) => {
       try {
         const { baseUrl, headers } = getConfluenceConfig();
         const url = `${baseUrl}/rest/api/content/${encodeURIComponent(page_id.trim())}?expand=body.storage,space,version,ancestors`;
         const res = await onPremFetch(url, { method: 'GET', headers });
-        const page = await readJsonOrThrow<{
-          id: string;
-          title: string;
-          space?: { key: string; name?: string };
-          version?: { number?: number; when?: string; by?: { displayName?: string } };
-          ancestors?: Array<{ id: string; title: string }>;
-          body?: { storage?: { value?: string } };
-          _links?: { webui?: string };
-        }>(res, `Confluence Sayfa ${page_id}`);
+        const page = await readJsonOrThrow<ConfluencePageDetail>(
+          res,
+          `Confluence Sayfa ${page_id}`,
+        );
 
-        const webui = page._links?.webui ?? '';
+        const rawStorage = page.body?.storage?.value ?? '';
         return okResult({
           id: page.id,
           title: page.title,
@@ -142,8 +257,16 @@ export function createConfluenceServer(): McpServer {
           updatedAt: page.version?.when,
           updatedBy: page.version?.by?.displayName,
           ancestors: (page.ancestors ?? []).map((a) => ({ id: a.id, title: a.title })),
-          url: webui ? `${baseUrl}${webui}` : `${baseUrl}/pages/viewpage.action?pageId=${page.id}`,
-          content: stripHtmlToText(page.body?.storage?.value ?? '', 24_000),
+          url: resolvePageUrl(baseUrl, page.id, page._links?.webui),
+          content: stripHtmlToText(rawStorage, 24_000),
+          ...(include_raw_storage
+            ? {
+                rawStorage:
+                  rawStorage.length > 24_000
+                    ? `${rawStorage.slice(0, 24_000)}\n... [kırpıldı]`
+                    : rawStorage,
+              }
+            : {}),
         });
       } catch (err) {
         return errorResult(`Confluence get_page hatası: ${formatError(err)}`);
@@ -208,6 +331,156 @@ export function createConfluenceServer(): McpServer {
         });
       } catch (err) {
         return errorResult(`Confluence get_page_children hatası: ${formatError(err)}`);
+      }
+    },
+  );
+
+  server.tool(
+    'create_page',
+    'On-Prem Confluence üzerinde yeni bir sayfa oluşturur (write - onay gerektirir).',
+    {
+      space_key: z.string().describe('Sayfanın açılacağı space anahtarı (örn: APIGW)'),
+      title: z.string().describe('Yeni sayfa başlığı'),
+      content: z.string().describe('Sayfa içeriği (markdown, düz metin veya storage XHTML)'),
+      format: z
+        .enum(['markdown', 'storage', 'text'])
+        .default('markdown')
+        .describe('İçerik formatı (varsayılan: markdown)'),
+      parent_page_id: z
+        .string()
+        .optional()
+        .describe('Opsiyonel üst sayfa ID (alt sayfa olarak açmak için)'),
+    },
+    async ({ space_key, title, content, format, parent_page_id }) => {
+      try {
+        const { baseUrl, headers } = getConfluenceConfig();
+        const storageHtml = toConfluenceStorageHtml(content, format);
+        const payload: Record<string, unknown> = {
+          type: 'page',
+          title: title.trim(),
+          space: { key: space_key.trim() },
+          body: {
+            storage: {
+              value: storageHtml,
+              representation: 'storage',
+            },
+          },
+        };
+        if (parent_page_id?.trim()) {
+          payload.ancestors = [{ id: parent_page_id.trim() }];
+        }
+
+        const res = await onPremFetch(`${baseUrl}/rest/api/content`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        const created = await readJsonOrThrow<ConfluencePageDetail>(
+          res,
+          'Confluence Sayfa Oluşturma',
+        );
+
+        return okResult({
+          ok: true,
+          id: created.id,
+          title: created.title,
+          space: created.space?.key ?? space_key.trim(),
+          version: created.version?.number ?? 1,
+          url: resolvePageUrl(baseUrl, created.id, created._links?.webui),
+        });
+      } catch (err) {
+        return errorResult(`Confluence create_page hatası: ${formatError(err)}`);
+      }
+    },
+  );
+
+  server.tool(
+    'update_page',
+    'Mevcut bir Confluence sayfasını (sürüm numarasını otomatik artırarak) günceller veya sonuna ekler (write - onay gerektirir).',
+    {
+      page_id: z.string().describe('Güncellenecek Confluence sayfa ID'),
+      content: z.string().describe('Yeni içerik veya eklenecek bölüm'),
+      title: z
+        .string()
+        .optional()
+        .describe('Yeni başlık (boş bırakılırsa mevcut sayfa başlığı korunur)'),
+      format: z
+        .enum(['markdown', 'storage', 'text'])
+        .default('markdown')
+        .describe('İçerik formatı (varsayılan: markdown)'),
+      mode: z
+        .enum(['replace', 'append'])
+        .default('replace')
+        .describe('replace: tüm içeriği değiştirir, append: mevcut sayfanın sonuna ekler'),
+      version_message: z.string().optional().describe('Opsiyonel sürüm değişiklik notu'),
+    },
+    async ({ page_id, content, title, format, mode, version_message }) => {
+      try {
+        const { baseUrl, headers } = getConfluenceConfig();
+        const id = page_id.trim();
+
+        const currentRes = await onPremFetch(
+          `${baseUrl}/rest/api/content/${encodeURIComponent(id)}?expand=body.storage,space,version`,
+          { method: 'GET', headers },
+        );
+        const current = await readJsonOrThrow<ConfluencePageDetail>(
+          currentRes,
+          `Confluence Sayfa Okuma (${id})`,
+        );
+
+        const currentVersion = current.version?.number ?? 1;
+        const newVersion = currentVersion + 1;
+        const nextTitle = title?.trim() || current.title;
+        const newHtml = toConfluenceStorageHtml(content, format);
+        const finalStorageValue =
+          mode === 'append'
+            ? `${current.body?.storage?.value ?? ''}\n${newHtml}`.trim()
+            : newHtml;
+
+        const updatePayload: Record<string, unknown> = {
+          id: current.id,
+          type: 'page',
+          title: nextTitle,
+          version: {
+            number: newVersion,
+            ...(version_message?.trim() ? { message: version_message.trim() } : {}),
+          },
+          body: {
+            storage: {
+              value: finalStorageValue,
+              representation: 'storage',
+            },
+          },
+        };
+        if (current.space?.key) {
+          updatePayload.space = { key: current.space.key };
+        }
+
+        const updateRes = await onPremFetch(
+          `${baseUrl}/rest/api/content/${encodeURIComponent(id)}`,
+          {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify(updatePayload),
+          },
+        );
+        const updated = await readJsonOrThrow<ConfluencePageDetail>(
+          updateRes,
+          `Confluence Sayfa Güncelleme (${id})`,
+        );
+
+        return okResult({
+          ok: true,
+          id: updated.id,
+          title: updated.title,
+          space: updated.space?.key ?? current.space?.key,
+          previousVersion: currentVersion,
+          newVersion: updated.version?.number ?? newVersion,
+          mode,
+          url: resolvePageUrl(baseUrl, updated.id, updated._links?.webui),
+        });
+      } catch (err) {
+        return errorResult(`Confluence update_page hatası: ${formatError(err)}`);
       }
     },
   );
