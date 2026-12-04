@@ -21,6 +21,7 @@ const SERVER_BADGE_STYLES: Record<string, string> = {
   gitlab: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
   opensearch: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   influxdb: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+  terminal: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
   assistant: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
 };
 

@@ -149,6 +149,17 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       writeTools: [],
       defaultRisk: 'read',
     },
+    {
+      id: 'terminal',
+      label: 'Lokal Terminal',
+      description:
+        'Lokal makinede shell/terminal komutları çalıştırma (onay mekanizmalı) ve ortam bilgisi.',
+      ...resolveBuiltinMcpLaunch('terminal'),
+      requiredEnvVars: [],
+      readTools: ['get_environment_info'],
+      writeTools: ['run_command'],
+      defaultRisk: 'write',
+    },
   ];
 
   const customConfigPath = path.join(WORKSPACE_ROOT, 'mcp-servers.json');

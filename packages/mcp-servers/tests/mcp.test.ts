@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
+import { checkCommandSafety } from '../src/terminal/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MCP_DIST_ROOT = path.resolve(__dirname, '..', 'dist');
@@ -53,7 +54,7 @@ test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', 
   );
 });
 
-test('all 6 built-in MCP servers complete stdio handshake and listTools()', async () => {
+test('all 7 built-in MCP servers complete stdio handshake and listTools()', async () => {
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
     ['jira', ['get_my_issues', 'get_team_tickets', 'search_issues', 'get_issue', 'list_projects', 'create_issue', 'add_comment']],
@@ -61,6 +62,7 @@ test('all 6 built-in MCP servers complete stdio handshake and listTools()', asyn
     ['gitlab', ['search_projects', 'get_project', 'list_branches', 'get_repo_file', 'git_inspect', 'clone_project', 'git_exec']],
     ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
     ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
+    ['terminal', ['get_environment_info', 'run_command']],
   ];
 
   for (const [folder, toolNames] of expected) {
@@ -271,5 +273,63 @@ test('jira, opensearch, and influxdb MCP servers execute against mock on-prem HT
     }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('terminal MCP server runs safe shell commands, reports exit codes, and blocks dangerous commands', async () => {
+  assert.equal(checkCommandSafety('npm test').ok, true);
+  assert.equal(checkCommandSafety('rm -rf /').ok, false);
+  assert.equal(checkCommandSafety('shutdown -h now').ok, false);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-term-'));
+  const client = await connectMcp('terminal', { FS_ALLOWED_DIRS: tmpDir });
+
+  try {
+    const envRes = await client.callTool({
+      name: 'get_environment_info',
+      arguments: {},
+    });
+    assert.equal(envRes.isError, undefined);
+    const envJson = JSON.parse((envRes.content as Array<{ text: string }>)[0].text) as {
+      platform: string;
+      terminalEnabled: boolean;
+    };
+    assert.ok(envJson.platform);
+    assert.equal(envJson.terminalEnabled, true);
+
+    const runRes = await client.callTool({
+      name: 'run_command',
+      arguments: { command: 'echo hello-terminal', cwd: tmpDir },
+    });
+    assert.equal(runRes.isError, undefined);
+    const runJson = JSON.parse((runRes.content as Array<{ text: string }>)[0].text) as {
+      ok: boolean;
+      exitCode: number;
+      stdout: string;
+    };
+    assert.equal(runJson.ok, true);
+    assert.equal(runJson.exitCode, 0);
+    assert.match(runJson.stdout, /hello-terminal/);
+
+    const failRes = await client.callTool({
+      name: 'run_command',
+      arguments: { command: 'exit 7', cwd: tmpDir },
+    });
+    assert.equal(failRes.isError, undefined);
+    const failJson = JSON.parse((failRes.content as Array<{ text: string }>)[0].text) as {
+      ok: boolean;
+      exitCode: number;
+    };
+    assert.equal(failJson.ok, false);
+    assert.equal(failJson.exitCode, 7);
+
+    const blockedRes = await client.callTool({
+      name: 'run_command',
+      arguments: { command: 'rm -rf /', cwd: tmpDir },
+    });
+    assert.equal(blockedRes.isError, true);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

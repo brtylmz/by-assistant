@@ -142,7 +142,7 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
       servers: Array<{ id: string; tools: unknown[] }>;
     };
     const ids = mcpJson.servers.map((s) => s.id);
-    for (const expectedId of ['filesystem', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb']) {
+    for (const expectedId of ['filesystem', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'terminal']) {
       assert.ok(ids.includes(expectedId), `Missing server ${expectedId}`);
     }
 
