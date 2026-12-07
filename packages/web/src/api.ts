@@ -133,6 +133,33 @@ export async function reconnectMcpServer(id: string): Promise<McpServerInfo> {
   return res.server;
 }
 
+export async function toggleMcpServer(
+  id: string,
+  enabled: boolean,
+): Promise<McpServerInfo> {
+  const res = await fetchJson<{ server: McpServerInfo }>(
+    `/api/mcp/servers/${encodeURIComponent(id)}/toggle`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return res.server;
+}
+
+export async function toggleAllMcpServers(
+  enabled: boolean,
+): Promise<McpServerInfo[]> {
+  const res = await fetchJson<{ servers: McpServerInfo[] }>(
+    '/api/mcp/servers/toggle-all',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return res.servers;
+}
+
 export async function submitApproval(
   runId: string,
   payload: {

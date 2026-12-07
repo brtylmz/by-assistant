@@ -34,7 +34,7 @@ export function createApp(deps: {
   });
 
   app.use('/api', createConfigRouter(deps.dataStore));
-  app.use('/api', createMcpRouter(deps.mcpManager));
+  app.use('/api', createMcpRouter(deps.mcpManager, deps.dataStore));
   app.use('/api', createChatRouter(deps.dataStore, orchestrator, approvalManager));
 
   const webDistDir = path.join(WORKSPACE_ROOT, 'packages', 'web', 'dist');

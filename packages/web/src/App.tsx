@@ -24,6 +24,8 @@ import {
   reconnectMcpServer,
   streamChat,
   submitApproval,
+  toggleAllMcpServers,
+  toggleMcpServer,
   updateNote,
   updateSettings,
 } from './api.js';
@@ -383,6 +385,13 @@ export function App() {
         onReconnect={async (serverId) => {
           await reconnectMcpServer(serverId);
           setServers(await getMcpServers());
+        }}
+        onToggleServer={async (serverId, enabled) => {
+          await toggleMcpServer(serverId, enabled);
+          setServers(await getMcpServers());
+        }}
+        onToggleAllServers={async (enabled) => {
+          setServers(await toggleAllMcpServers(enabled));
         }}
       />
     </div>

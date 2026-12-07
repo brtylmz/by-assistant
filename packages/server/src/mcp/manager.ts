@@ -22,6 +22,7 @@ interface ManagedServer {
   def: McpServerDefinition;
   client: Client | null;
   transport: StdioClientTransport | null;
+  enabled: boolean;
   connected: boolean;
   error?: string;
   tools: McpToolInfo[];
@@ -31,9 +32,26 @@ export class McpManager {
   private readonly servers = new Map<string, ManagedServer>();
   private readonly toolMap = new Map<string, RegisteredTool>();
 
-  async initAll(): Promise<void> {
+  async initAll(disabledServerIds: Iterable<string> = []): Promise<void> {
+    const disabledSet = new Set(disabledServerIds);
     const defs = loadMcpRegistry();
-    await Promise.all(defs.map((def) => this.connectServer(def)));
+    await Promise.all(
+      defs.map(async (def) => {
+        if (disabledSet.has(def.id)) {
+          this.servers.set(def.id, {
+            def,
+            client: null,
+            transport: null,
+            enabled: false,
+            connected: false,
+            tools: [],
+          });
+          return;
+        }
+        await this.connectServer(def);
+      }),
+    );
+    this.rebuildToolIndex();
   }
 
   private classifyRisk(def: McpServerDefinition, toolName: string): ToolRisk {
@@ -69,6 +87,7 @@ export class McpManager {
       def,
       client: null,
       transport: null,
+      enabled: true,
       connected: false,
       tools: [],
     };
@@ -133,6 +152,35 @@ export class McpManager {
   async reconnectServer(serverId: string): Promise<McpServerInfo | null> {
     const existing = this.servers.get(serverId);
     if (!existing) return null;
+    if (!existing.enabled) {
+      return this.getServersInfo().find((s) => s.id === serverId) ?? null;
+    }
+    await this.connectServer(existing.def);
+    return this.getServersInfo().find((s) => s.id === serverId) ?? null;
+  }
+
+  async setServerEnabled(serverId: string, enabled: boolean): Promise<McpServerInfo | null> {
+    const existing = this.servers.get(serverId);
+    if (!existing) return null;
+
+    if (!enabled) {
+      if (existing.client) {
+        await existing.client.close().catch(() => {});
+      }
+      existing.client = null;
+      existing.transport = null;
+      existing.enabled = false;
+      existing.connected = false;
+      existing.error = undefined;
+      existing.tools = [];
+      this.rebuildToolIndex();
+      return this.getServersInfo().find((s) => s.id === serverId) ?? null;
+    }
+
+    if (existing.enabled && existing.connected) {
+      return this.getServersInfo().find((s) => s.id === serverId) ?? null;
+    }
+
     await this.connectServer(existing.def);
     return this.getServersInfo().find((s) => s.id === serverId) ?? null;
   }
@@ -142,7 +190,9 @@ export class McpManager {
     for (const entry of this.servers.values()) {
       const missingEnvVars = getMissingEnvVars(entry.def);
       let status: McpServerInfo['status'];
-      if (entry.error) {
+      if (!entry.enabled) {
+        status = 'disabled';
+      } else if (entry.error) {
         status = 'error';
       } else if (!entry.connected) {
         status = 'disconnected';
@@ -156,6 +206,7 @@ export class McpManager {
         id: entry.def.id,
         label: entry.def.label,
         description: entry.def.description,
+        enabled: entry.enabled,
         status,
         error: entry.error,
         requiredEnvVars: entry.def.requiredEnvVars,

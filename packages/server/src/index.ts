@@ -9,7 +9,7 @@ async function main() {
   await dataStore.init();
 
   const mcpManager = new McpManager();
-  await mcpManager.initAll();
+  await mcpManager.initAll(dataStore.getDisabledMcpServers());
 
   const app = createApp({ dataStore, mcpManager });
   const port = getServerPort();

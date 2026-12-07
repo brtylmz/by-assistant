@@ -67,11 +67,13 @@ export function buildSystemPrompt(
   const serverSummary = servers
     .map((s) => {
       const statusText =
-        s.status === 'connected'
-          ? `Hazır (${s.tools.length} araç)`
-          : s.status === 'unconfigured'
-            ? `Yapılandırılmamış (eksik: ${s.missingEnvVars.join(', ')})`
-            : `Durum: ${s.status}`;
+        s.status === 'disabled'
+          ? 'Devre dışı (kullanıcı kapattı)'
+          : s.status === 'connected'
+            ? `Hazır (${s.tools.length} araç)`
+            : s.status === 'unconfigured'
+              ? `Yapılandırılmamış (eksik: ${s.missingEnvVars.join(', ')})`
+              : `Durum: ${s.status}`;
       return `- ${s.id} (${s.label}): ${statusText}`;
     })
     .join('\n');

@@ -78,12 +78,18 @@ export interface McpToolInfo {
   inputSchema: Record<string, unknown>;
 }
 
-export type McpServerStatus = 'connected' | 'unconfigured' | 'error' | 'disconnected';
+export type McpServerStatus =
+  | 'connected'
+  | 'unconfigured'
+  | 'disabled'
+  | 'error'
+  | 'disconnected';
 
 export interface McpServerInfo {
   id: string;
   label: string;
   description: string;
+  enabled: boolean;
   status: McpServerStatus;
   error?: string;
   requiredEnvVars: string[];

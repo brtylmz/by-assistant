@@ -74,6 +74,7 @@ test('DataStore persists settings, notes CRUD, and conversations atomically', as
       enabled: true,
     });
     await store.updateSettings({ approvalMode: 'auto', activeModel: 'claude-3-5-sonnet' });
+    await store.setMcpServerEnabled('desktop', false);
 
     const conv = await store.createConversation('İlk Test');
     await store.appendMessage(
@@ -92,6 +93,7 @@ test('DataStore persists settings, notes CRUD, and conversations atomically', as
     await reloaded.init();
     assert.equal(reloaded.getSettings().approvalMode, 'auto');
     assert.equal(reloaded.getSettings().activeModel, 'claude-3-5-sonnet');
+    assert.deepEqual(reloaded.getDisabledMcpServers(), ['desktop']);
     assert.ok(reloaded.getActiveNotes().some((n) => n.id === note.id));
     assert.equal(reloaded.getConversation(conv.id)?.messages.length, 1);
   } finally {
@@ -182,6 +184,40 @@ test('Express API smoke test serves health, settings, notes, and mcp servers', a
     assert.equal(desktopServer.tools.find((t) => t.name === 'click_element')?.risk, 'write');
     assert.equal(desktopServer.tools.find((t) => t.name === 'type_text')?.risk, 'write');
     assert.equal(desktopServer.tools.find((t) => t.name === 'send_keys')?.risk, 'write');
+
+    const disableRes = await fetch(`${baseUrl}/api/mcp/servers/desktop/toggle`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disableRes.status, 200);
+    const disabledJson = (await disableRes.json()) as {
+      server: { enabled: boolean; status: string; tools: unknown[] };
+    };
+    assert.equal(disabledJson.server.enabled, false);
+    assert.equal(disabledJson.server.status, 'disabled');
+    assert.equal(disabledJson.server.tools.length, 0);
+    assert.equal(
+      mcpManager.getAllTools().some((t) => t.serverId === 'desktop'),
+      false,
+    );
+
+    const enableRes = await fetch(`${baseUrl}/api/mcp/servers/desktop/toggle`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(enableRes.status, 200);
+    const enabledJson = (await enableRes.json()) as {
+      server: { enabled: boolean; status: string; tools: unknown[] };
+    };
+    assert.equal(enabledJson.server.enabled, true);
+    assert.equal(enabledJson.server.status, 'connected');
+    assert.ok(enabledJson.server.tools.length > 0);
+    assert.equal(
+      mcpManager.getAllTools().some((t) => t.serverId === 'desktop'),
+      true,
+    );
 
     const noteRes = await fetch(`${baseUrl}/api/notes`, {
       method: 'POST',

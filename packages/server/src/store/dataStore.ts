@@ -54,6 +54,7 @@ function createStarterNotes(nowIso: string): UserNote[] {
 interface PersistedConfig {
   settings: AppSettings;
   activeModelCustomized?: boolean;
+  disabledMcpServers?: string[];
   notes: UserNote[];
 }
 
@@ -80,6 +81,7 @@ export class DataStore {
         approvalMode: 'ask',
         activeModel: defaultModel,
       },
+      disabledMcpServers: [],
       notes: createStarterNotes(nowIso),
     };
     this.conversations = [];
@@ -104,6 +106,11 @@ export class DataStore {
       }
       if (Array.isArray(parsed.notes)) {
         this.config.notes = parsed.notes;
+      }
+      if (Array.isArray(parsed.disabledMcpServers)) {
+        this.config.disabledMcpServers = parsed.disabledMcpServers.filter(
+          (id): id is string => typeof id === 'string',
+        );
       }
     } catch {
       await this.atomicWrite(this.configPath, this.config);
@@ -155,6 +162,28 @@ export class DataStore {
     };
     await this.atomicWrite(this.configPath, this.config);
     return this.getSettings();
+  }
+
+  getDisabledMcpServers(): string[] {
+    return [...(this.config.disabledMcpServers ?? [])];
+  }
+
+  async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<string[]> {
+    const current = new Set(this.config.disabledMcpServers ?? []);
+    if (enabled) {
+      current.delete(serverId);
+    } else {
+      current.add(serverId);
+    }
+    this.config.disabledMcpServers = Array.from(current);
+    await this.atomicWrite(this.configPath, this.config);
+    return this.getDisabledMcpServers();
+  }
+
+  async setAllMcpServersEnabled(serverIds: string[], enabled: boolean): Promise<string[]> {
+    this.config.disabledMcpServers = enabled ? [] : Array.from(new Set(serverIds));
+    await this.atomicWrite(this.configPath, this.config);
+    return this.getDisabledMcpServers();
   }
 
   listNotes(): UserNote[] {
