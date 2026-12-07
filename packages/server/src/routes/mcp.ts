@@ -1,10 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { parseModelSelection } from '../env.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { DataStore } from '../store/dataStore.js';
 
 const ToggleSchema = z.object({
   enabled: z.boolean(),
+});
+
+const CopilotAccessSchema = z.object({
+  allowed: z.boolean(),
 });
 
 export function createMcpRouter(
@@ -13,8 +18,19 @@ export function createMcpRouter(
 ): Router {
   const router = Router();
 
+  const buildStatusContext = () => {
+    const { provider } = parseModelSelection(dataStore.getSettings().activeModel);
+    const allIds = mcpManager.getServersInfo().map((s) => s.id);
+    const copilotAllowedIds = new Set(dataStore.getCopilotAllowedMcps(allIds));
+    return { activeProvider: provider, copilotAllowedIds };
+  };
+
   router.get('/mcp/servers', (_req, res) => {
-    res.json({ servers: mcpManager.getServersInfo() });
+    const ctx = buildStatusContext();
+    res.json({
+      activeProvider: ctx.activeProvider,
+      servers: mcpManager.getServersInfo(ctx),
+    });
   });
 
   router.put('/mcp/servers/toggle-all', async (req, res) => {
@@ -29,7 +45,11 @@ export function createMcpRouter(
     await Promise.all(
       allIds.map((id) => mcpManager.setServerEnabled(id, parsed.data.enabled)),
     );
-    res.json({ servers: mcpManager.getServersInfo() });
+    const ctx = buildStatusContext();
+    res.json({
+      activeProvider: ctx.activeProvider,
+      servers: mcpManager.getServersInfo(ctx),
+    });
   });
 
   router.put('/mcp/servers/:id/toggle', async (req, res) => {
@@ -46,10 +66,28 @@ export function createMcpRouter(
     }
 
     await dataStore.setMcpServerEnabled(req.params.id, parsed.data.enabled);
-    const server = await mcpManager.setServerEnabled(
-      req.params.id,
-      parsed.data.enabled,
-    );
+    await mcpManager.setServerEnabled(req.params.id, parsed.data.enabled);
+    const ctx = buildStatusContext();
+    const server = mcpManager.getServersInfo(ctx).find((s) => s.id === req.params.id);
+    res.json({ server });
+  });
+
+  router.put('/mcp/servers/:id/copilot-access', async (req, res) => {
+    const parsed = CopilotAccessSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const allIds = mcpManager.getServersInfo().map((s) => s.id);
+    if (!allIds.includes(req.params.id)) {
+      res.status(404).json({ error: 'MCP sunucusu bulunamadı.' });
+      return;
+    }
+
+    await dataStore.setCopilotMcpAllowed(req.params.id, parsed.data.allowed, allIds);
+    const ctx = buildStatusContext();
+    const server = mcpManager.getServersInfo(ctx).find((s) => s.id === req.params.id);
     res.json({ server });
   });
 
@@ -59,7 +97,9 @@ export function createMcpRouter(
       res.status(404).json({ error: 'MCP sunucusu bulunamadı.' });
       return;
     }
-    res.json({ server });
+    const ctx = buildStatusContext();
+    const updated = mcpManager.getServersInfo(ctx).find((s) => s.id === req.params.id);
+    res.json({ server: updated ?? server });
   });
 
   return router;

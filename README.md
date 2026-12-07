@@ -4,7 +4,7 @@ API Gateway mühendisliği ve kurumsal on-premise sistemler için geliştirilmi�
 
 ## Özellikler
 
-- **LiteLLM Entegrasyonu**: Şirket içi LiteLLM gateway'ine API key ile bağlanır, akış (streaming) yanıt verir ve arayüzden model değiştirilebilir.
+- **LiteLLM & GitHub Copilot CLI Desteği**: Şirket içi LiteLLM gateway'inin yanı sıra yerel GitHub Copilot CLI (`copilot`) modelleriyle de çalışır. Copilot modeli seçildiğinde şirket içi on-prem araçlar (`jira`, `confluence`, `gitlab`, `opensearch`, `influxdb`, `outlook`) güvenlik amacıyla varsayılan olarak devre dışı bırakılır; yalnızca izin verilen yerel araçlar (`filesystem`, `terminal`, `browser`, `desktop` veya arayüzden seçtikleriniz) sunulur.
 - **10 Dahili Stdio MCP Sunucusu (`@modelcontextprotocol/sdk`)**:
   1. **`filesystem`**: Lokal dizin listeleme, dosya okuma, dosya/içerik arama, yazma ve hedefli düzenleme (`FS_ALLOWED_DIRS` ile dizin kısıtlama desteği).
   2. **`jira` (On-Prem Jira Server / DC — REST API v2 & Agile 1.0)**: Kart listeleme/arama (`get_my_issues`, `get_team_tickets`, `search_issues`, `get_issue`), workflow görüntüleme & statü geçişi (`get_issue_transitions`, `transition_issue`), board/sprint yönetimi (`list_boards`, `get_board_configuration`, `list_board_sprints`, `get_board_issues`, `move_issues_to_sprint`, `move_issues_to_backlog`), kart açma/güncelleme/atama/bağlama/worklog/yorum (`create_issue`, `update_issue`, `assign_issue`, `link_issues`, `log_work`, `add_comment`).

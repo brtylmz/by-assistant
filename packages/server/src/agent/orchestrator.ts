@@ -6,10 +6,11 @@ import type {
   NoteCategory,
   ToolCallTrace,
 } from '@by-assistant/shared';
-import { getAgentRuntimeConfig } from '../env.js';
+import { getAgentRuntimeConfig, parseModelSelection } from '../env.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { DataStore } from '../store/dataStore.js';
 import type { ApprovalManager } from './approvalManager.js';
+import { runCopilotCliTurn } from './copilot.js';
 import {
   callLiteLLMChatStream,
   type OpenAIChatMessage,
@@ -211,6 +212,17 @@ export class AgentOrchestrator {
 
       const settings = this.dataStore.getSettings();
       const activeModel = (params.model ?? settings.activeModel).trim() || settings.activeModel;
+      const { provider, model: resolvedModel } = parseModelSelection(activeModel);
+
+      const allServerIds = this.mcpManager.getServersInfo().map((s) => s.id);
+      const copilotAllowedSet = new Set(
+        this.dataStore.getCopilotAllowedMcps(allServerIds),
+      );
+      const serversInfo = this.mcpManager.getServersInfo({
+        activeProvider: provider,
+        copilotAllowedIds: copilotAllowedSet,
+      });
+
       const recentConversationText = conversation.messages
         .slice(-6)
         .map((m) => m.content)
@@ -218,198 +230,304 @@ export class AgentOrchestrator {
       const systemPrompt = buildSystemPrompt(
         settings,
         this.dataStore.getActiveNotes(),
-        this.mcpManager.getServersInfo(),
+        serversInfo,
         recentConversationText,
       );
 
-      const historyMessages: OpenAIChatMessage[] = conversation.messages.map((m) => ({
-        role: m.role,
-        content: m.askUser
-          ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
-          : m.content,
-      }));
-
-      const messages: OpenAIChatMessage[] = [
-        { role: 'system', content: systemPrompt },
-        ...historyMessages,
-      ];
-
-      const tools = this.buildToolSchemas();
-      const maxIterations = getAgentRuntimeConfig().maxIterations;
-      let reachedIterationLimit = false;
-
-      for (let step = 0; step < maxIterations; step += 1) {
-        if (abortController.signal.aborted) {
-          throw new Error('İşlem kullanıcı tarafından durduruldu.');
-        }
-
-        const result = await callLiteLLMChatStream({
-          model: activeModel,
-          messages,
-          tools,
+      if (provider === 'copilot') {
+        const copilotMcps = this.mcpManager.getServerDefinitions(copilotAllowedSet);
+        const copilotRes = await runCopilotCliTurn({
+          model: resolvedModel,
+          systemPrompt,
+          history: conversation.messages.map((m) => ({
+            role: m.role,
+            content: m.askUser
+              ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
+              : m.content,
+          })),
+          mcpDefinitions: copilotMcps,
+          approvalMode: settings.approvalMode,
           signal: abortController.signal,
-          onTextDelta: (delta) => {
-            accumulatedText += delta;
-            emit({ type: 'text_delta', delta });
+          emit: (evt) => {
+            if (evt.type === 'text_delta') {
+              accumulatedText += evt.delta;
+            }
+            emit(evt);
           },
         });
+        accumulatedText = copilotRes.content;
+        toolCallsTrace.push(...copilotRes.toolCalls);
+      } else {
+        const historyMessages: OpenAIChatMessage[] = conversation.messages.map((m) => ({
+          role: m.role,
+          content: m.askUser
+            ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
+            : m.content,
+        }));
 
-        if (result.toolCalls.length === 0) {
-          break;
-        }
-        if (step === maxIterations - 1) {
-          reachedIterationLimit = true;
-        }
+        const messages: OpenAIChatMessage[] = [
+          { role: 'system', content: systemPrompt },
+          ...historyMessages,
+        ];
 
-        messages.push({
-          role: 'assistant',
-          content: result.content || null,
-          tool_calls: result.toolCalls,
-        });
+        const tools = this.buildToolSchemas();
+        const maxIterations = getAgentRuntimeConfig().maxIterations;
+        let reachedIterationLimit = false;
 
-        let shouldPauseForUser = false;
-
-        for (const tc of result.toolCalls) {
+        for (let step = 0; step < maxIterations; step += 1) {
           if (abortController.signal.aborted) {
             throw new Error('İşlem kullanıcı tarafından durduruldu.');
           }
 
-          const fullName = tc.function.name;
-          const args = safeParseJson(tc.function.arguments);
-          const startedAtMs = Date.now();
-          const startedAt = new Date(startedAtMs).toISOString();
+          const result = await callLiteLLMChatStream({
+            model: resolvedModel,
+            messages,
+            tools,
+            signal: abortController.signal,
+            onTextDelta: (delta) => {
+              accumulatedText += delta;
+              emit({ type: 'text_delta', delta });
+            },
+          });
 
-          if (fullName === 'assistant__ask_user') {
-            const prompt: AskUserPrompt = {
-              question: String(args.question ?? 'Devam etmek için ek bilgi gerekiyor.'),
-              context: typeof args.context === 'string' ? args.context : undefined,
-              options: Array.isArray(args.options)
-                ? args.options.map((o) => String(o))
-                : undefined,
-            };
-            askUserPrompt = prompt;
-            const trace: ToolCallTrace = {
-              id: tc.id,
-              serverId: 'assistant',
-              serverLabel: 'Asistan',
-              toolName: 'ask_user',
-              risk: 'read',
-              args,
-              status: 'completed',
-              result: JSON.stringify(prompt),
-              startedAt,
-              durationMs: Date.now() - startedAtMs,
-            };
-            toolCallsTrace.push(trace);
-            emit({ type: 'tool_start', toolCall: trace });
-            emit({
-              type: 'tool_result',
-              toolCallId: trace.id,
-              status: 'completed',
-              result: trace.result,
-              durationMs: trace.durationMs ?? 0,
-            });
-            emit({ type: 'ask_user', prompt });
-            shouldPauseForUser = true;
+          if (result.toolCalls.length === 0) {
             break;
           }
-
-          if (fullName === 'assistant__search_notes') {
-            const trace: ToolCallTrace = {
-              id: tc.id,
-              serverId: 'assistant',
-              serverLabel: 'Asistan Hafıza',
-              toolName: 'search_notes',
-              risk: 'read',
-              args,
-              status: 'running',
-              startedAt,
-            };
-            toolCallsTrace.push(trace);
-            emit({ type: 'tool_start', toolCall: trace });
-
-            const notes = this.dataStore.searchNotes({
-              category: typeof args.category === 'string' ? (args.category as NoteCategory) : undefined,
-              query: typeof args.query === 'string' ? args.query : undefined,
-              tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
-            });
-            const resultText = JSON.stringify({ count: notes.length, notes });
-            trace.status = 'completed';
-            trace.result = resultText;
-            trace.durationMs = Date.now() - startedAtMs;
-
-            emit({
-              type: 'tool_result',
-              toolCallId: trace.id,
-              status: 'completed',
-              result: resultText,
-              durationMs: trace.durationMs,
-            });
-            messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
-            continue;
+          if (step === maxIterations - 1) {
+            reachedIterationLimit = true;
           }
 
-          if (fullName === 'assistant__save_note') {
+          messages.push({
+            role: 'assistant',
+            content: result.content || null,
+            tool_calls: result.toolCalls,
+          });
+
+          let shouldPauseForUser = false;
+
+          for (const tc of result.toolCalls) {
+            if (abortController.signal.aborted) {
+              throw new Error('İşlem kullanıcı tarafından durduruldu.');
+            }
+
+            const fullName = tc.function.name;
+            const args = safeParseJson(tc.function.arguments);
+            const startedAtMs = Date.now();
+            const startedAt = new Date(startedAtMs).toISOString();
+
+            if (fullName === 'assistant__ask_user') {
+              const prompt: AskUserPrompt = {
+                question: String(args.question ?? 'Devam etmek için ek bilgi gerekiyor.'),
+                context: typeof args.context === 'string' ? args.context : undefined,
+                options: Array.isArray(args.options)
+                  ? args.options.map((o) => String(o))
+                  : undefined,
+              };
+              askUserPrompt = prompt;
+              const trace: ToolCallTrace = {
+                id: tc.id,
+                serverId: 'assistant',
+                serverLabel: 'Asistan',
+                toolName: 'ask_user',
+                risk: 'read',
+                args,
+                status: 'completed',
+                result: JSON.stringify(prompt),
+                startedAt,
+                durationMs: Date.now() - startedAtMs,
+              };
+              toolCallsTrace.push(trace);
+              emit({ type: 'tool_start', toolCall: trace });
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: 'completed',
+                result: trace.result,
+                durationMs: trace.durationMs ?? 0,
+              });
+              emit({ type: 'ask_user', prompt });
+              shouldPauseForUser = true;
+              break;
+            }
+
+            if (fullName === 'assistant__search_notes') {
+              const trace: ToolCallTrace = {
+                id: tc.id,
+                serverId: 'assistant',
+                serverLabel: 'Asistan Hafıza',
+                toolName: 'search_notes',
+                risk: 'read',
+                args,
+                status: 'running',
+                startedAt,
+              };
+              toolCallsTrace.push(trace);
+              emit({ type: 'tool_start', toolCall: trace });
+
+              const notes = this.dataStore.searchNotes({
+                category: typeof args.category === 'string' ? (args.category as NoteCategory) : undefined,
+                query: typeof args.query === 'string' ? args.query : undefined,
+                tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+              });
+              const resultText = JSON.stringify({ count: notes.length, notes });
+              trace.status = 'completed';
+              trace.result = resultText;
+              trace.durationMs = Date.now() - startedAtMs;
+
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: 'completed',
+                result: resultText,
+                durationMs: trace.durationMs,
+              });
+              messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
+              continue;
+            }
+
+            if (fullName === 'assistant__save_note') {
+              const trace: ToolCallTrace = {
+                id: tc.id,
+                serverId: 'assistant',
+                serverLabel: 'Asistan Hafıza',
+                toolName: 'save_note',
+                risk: 'write',
+                args,
+                status: 'running',
+                startedAt,
+              };
+              toolCallsTrace.push(trace);
+              emit({ type: 'tool_start', toolCall: trace });
+
+              const saved = await this.dataStore.upsertNote({
+                noteId: typeof args.note_id === 'string' ? args.note_id : undefined,
+                title: String(args.title ?? 'Yeni Not'),
+                category: (args.category as NoteCategory) || 'general',
+                content: String(args.content ?? ''),
+                tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+                mode: args.mode === 'append' ? 'append' : 'replace',
+                pinned: typeof args.pinned === 'boolean' ? args.pinned : undefined,
+                source: 'assistant',
+                enabled: true,
+              });
+              const resultText = JSON.stringify({
+                ok: true,
+                action: saved.action,
+                note: saved.note,
+              });
+              trace.status = 'completed';
+              trace.result = resultText;
+              trace.durationMs = Date.now() - startedAtMs;
+
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: 'completed',
+                result: resultText,
+                durationMs: trace.durationMs,
+              });
+              messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
+              continue;
+            }
+
+            if (fullName === 'assistant__delete_note') {
+              const noteId = String(args.note_id ?? '').trim();
+              const trace: ToolCallTrace = {
+                id: tc.id,
+                serverId: 'assistant',
+                serverLabel: 'Asistan Hafıza',
+                toolName: 'delete_note',
+                risk: 'write',
+                args,
+                status: 'running',
+                startedAt,
+              };
+              toolCallsTrace.push(trace);
+
+              const currentMode = this.dataStore.getSettings().approvalMode;
+              if (currentMode === 'ask') {
+                const approvalId = crypto.randomUUID();
+                trace.status = 'pending_approval';
+                trace.approvalId = approvalId;
+                emit({ type: 'tool_start', toolCall: trace });
+                emit({ type: 'tool_approval_required', approvalId, toolCall: trace });
+
+                const decision = await this.approvalManager.requestApproval(runId, approvalId);
+                emit({
+                  type: 'tool_approval_resolved',
+                  approvalId,
+                  toolCallId: trace.id,
+                  decision: decision.approved ? 'approve' : 'reject',
+                  reason: decision.reason,
+                });
+                if (decision.switchToAuto) {
+                  await this.dataStore.updateSettings({ approvalMode: 'auto' });
+                }
+                if (!decision.approved) {
+                  const rejectMsg = decision.reason
+                    ? `Kullanıcı not silme işlemini reddetti: ${decision.reason}`
+                    : 'Kullanıcı not silme işlemini onaylamadı.';
+                  trace.status = 'rejected';
+                  trace.error = rejectMsg;
+                  trace.durationMs = Date.now() - startedAtMs;
+                  emit({
+                    type: 'tool_result',
+                    toolCallId: trace.id,
+                    status: 'rejected',
+                    error: rejectMsg,
+                    durationMs: trace.durationMs,
+                  });
+                  messages.push({
+                    role: 'tool',
+                    tool_call_id: tc.id,
+                    content: JSON.stringify({ rejected: true, message: rejectMsg }),
+                  });
+                  continue;
+                }
+                trace.status = 'running';
+              } else {
+                emit({ type: 'tool_start', toolCall: trace });
+              }
+
+              const deleted = await this.dataStore.deleteNote(noteId);
+              const resultText = JSON.stringify({ ok: deleted, noteId });
+              trace.status = deleted ? 'completed' : 'error';
+              if (deleted) trace.result = resultText;
+              else trace.error = `Not bulunamadı: ${noteId}`;
+              trace.durationMs = Date.now() - startedAtMs;
+
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: deleted ? 'completed' : 'error',
+                ...(deleted ? { result: resultText } : { error: trace.error }),
+                durationMs: trace.durationMs,
+              });
+              messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
+              continue;
+            }
+
+            const regTool = this.mcpManager.getTool(fullName);
+            const serverId = regTool?.serverId ?? fullName.split('__')[0] ?? 'mcp';
+            const serverLabel = regTool?.serverLabel ?? serverId;
+            const toolName = regTool?.toolName ?? fullName;
+            const risk = regTool?.risk ?? 'write';
+
             const trace: ToolCallTrace = {
               id: tc.id,
-              serverId: 'assistant',
-              serverLabel: 'Asistan Hafıza',
-              toolName: 'save_note',
-              risk: 'write',
+              serverId,
+              serverLabel,
+              toolName,
+              risk,
               args,
               status: 'running',
               startedAt,
             };
             toolCallsTrace.push(trace);
-            emit({ type: 'tool_start', toolCall: trace });
 
-            const saved = await this.dataStore.upsertNote({
-              noteId: typeof args.note_id === 'string' ? args.note_id : undefined,
-              title: String(args.title ?? 'Yeni Not'),
-              category: (args.category as NoteCategory) || 'general',
-              content: String(args.content ?? ''),
-              tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
-              mode: args.mode === 'append' ? 'append' : 'replace',
-              pinned: typeof args.pinned === 'boolean' ? args.pinned : undefined,
-              source: 'assistant',
-              enabled: true,
-            });
-            const resultText = JSON.stringify({
-              ok: true,
-              action: saved.action,
-              note: saved.note,
-            });
-            trace.status = 'completed';
-            trace.result = resultText;
-            trace.durationMs = Date.now() - startedAtMs;
-
-            emit({
-              type: 'tool_result',
-              toolCallId: trace.id,
-              status: 'completed',
-              result: resultText,
-              durationMs: trace.durationMs,
-            });
-            messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
-            continue;
-          }
-
-          if (fullName === 'assistant__delete_note') {
-            const noteId = String(args.note_id ?? '').trim();
-            const trace: ToolCallTrace = {
-              id: tc.id,
-              serverId: 'assistant',
-              serverLabel: 'Asistan Hafıza',
-              toolName: 'delete_note',
-              risk: 'write',
-              args,
-              status: 'running',
-              startedAt,
-            };
-            toolCallsTrace.push(trace);
-
+            // Check latest settings in case user switched to auto mid-run
             const currentMode = this.dataStore.getSettings().approvalMode;
-            if (currentMode === 'ask') {
+            if (risk === 'write' && currentMode === 'ask') {
               const approvalId = crypto.randomUUID();
               trace.status = 'pending_approval';
               trace.approvalId = approvalId;
@@ -424,13 +542,15 @@ export class AgentOrchestrator {
                 decision: decision.approved ? 'approve' : 'reject',
                 reason: decision.reason,
               });
+
               if (decision.switchToAuto) {
                 await this.dataStore.updateSettings({ approvalMode: 'auto' });
               }
+
               if (!decision.approved) {
                 const rejectMsg = decision.reason
-                  ? `Kullanıcı not silme işlemini reddetti: ${decision.reason}`
-                  : 'Kullanıcı not silme işlemini onaylamadı.';
+                  ? `Kullanıcı bu işlemi reddetti: ${decision.reason}`
+                  : 'Kullanıcı bu yazma işlemini onaylamadı.';
                 trace.status = 'rejected';
                 trace.error = rejectMsg;
                 trace.durationMs = Date.now() - startedAtMs;
@@ -453,158 +573,75 @@ export class AgentOrchestrator {
               emit({ type: 'tool_start', toolCall: trace });
             }
 
-            const deleted = await this.dataStore.deleteNote(noteId);
-            const resultText = JSON.stringify({ ok: deleted, noteId });
-            trace.status = deleted ? 'completed' : 'error';
-            if (deleted) trace.result = resultText;
-            else trace.error = `Not bulunamadı: ${noteId}`;
-            trace.durationMs = Date.now() - startedAtMs;
+            try {
+              const toolOut = await this.mcpManager.callTool(fullName, args, {
+                signal: abortController.signal,
+              });
+              const boundedText = truncateToolOutput(toolOut.text);
+              trace.durationMs = Date.now() - startedAtMs;
 
-            emit({
-              type: 'tool_result',
-              toolCallId: trace.id,
-              status: deleted ? 'completed' : 'error',
-              ...(deleted ? { result: resultText } : { error: trace.error }),
-              durationMs: trace.durationMs,
-            });
-            messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
-            continue;
-          }
+              if (toolOut.isError) {
+                trace.status = 'error';
+                trace.error = boundedText;
+                emit({
+                  type: 'tool_result',
+                  toolCallId: trace.id,
+                  status: 'error',
+                  error: boundedText,
+                  durationMs: trace.durationMs,
+                });
+              } else {
+                trace.status = 'completed';
+                trace.result = boundedText;
+                emit({
+                  type: 'tool_result',
+                  toolCallId: trace.id,
+                  status: 'completed',
+                  result: boundedText,
+                  durationMs: trace.durationMs,
+                });
+              }
 
-          const regTool = this.mcpManager.getTool(fullName);
-          const serverId = regTool?.serverId ?? fullName.split('__')[0] ?? 'mcp';
-          const serverLabel = regTool?.serverLabel ?? serverId;
-          const toolName = regTool?.toolName ?? fullName;
-          const risk = regTool?.risk ?? 'write';
-
-          const trace: ToolCallTrace = {
-            id: tc.id,
-            serverId,
-            serverLabel,
-            toolName,
-            risk,
-            args,
-            status: 'running',
-            startedAt,
-          };
-          toolCallsTrace.push(trace);
-
-          // Check latest settings in case user switched to auto mid-run
-          const currentMode = this.dataStore.getSettings().approvalMode;
-          if (risk === 'write' && currentMode === 'ask') {
-            const approvalId = crypto.randomUUID();
-            trace.status = 'pending_approval';
-            trace.approvalId = approvalId;
-            emit({ type: 'tool_start', toolCall: trace });
-            emit({ type: 'tool_approval_required', approvalId, toolCall: trace });
-
-            const decision = await this.approvalManager.requestApproval(runId, approvalId);
-            emit({
-              type: 'tool_approval_resolved',
-              approvalId,
-              toolCallId: trace.id,
-              decision: decision.approved ? 'approve' : 'reject',
-              reason: decision.reason,
-            });
-
-            if (decision.switchToAuto) {
-              await this.dataStore.updateSettings({ approvalMode: 'auto' });
-            }
-
-            if (!decision.approved) {
-              const rejectMsg = decision.reason
-                ? `Kullanıcı bu işlemi reddetti: ${decision.reason}`
-                : 'Kullanıcı bu yazma işlemini onaylamadı.';
-              trace.status = 'rejected';
-              trace.error = rejectMsg;
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: boundedText,
+              });
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              trace.status = 'error';
+              trace.error = errMsg;
               trace.durationMs = Date.now() - startedAtMs;
               emit({
                 type: 'tool_result',
                 toolCallId: trace.id,
-                status: 'rejected',
-                error: rejectMsg,
+                status: 'error',
+                error: errMsg,
                 durationMs: trace.durationMs,
               });
               messages.push({
                 role: 'tool',
                 tool_call_id: tc.id,
-                content: JSON.stringify({ rejected: true, message: rejectMsg }),
+                content: `Araç çalıştırma hatası: ${errMsg}`,
               });
-              continue;
             }
-            trace.status = 'running';
-          } else {
-            emit({ type: 'tool_start', toolCall: trace });
           }
 
-          try {
-            const toolOut = await this.mcpManager.callTool(fullName, args, {
-              signal: abortController.signal,
-            });
-            const boundedText = truncateToolOutput(toolOut.text);
-            trace.durationMs = Date.now() - startedAtMs;
-
-            if (toolOut.isError) {
-              trace.status = 'error';
-              trace.error = boundedText;
-              emit({
-                type: 'tool_result',
-                toolCallId: trace.id,
-                status: 'error',
-                error: boundedText,
-                durationMs: trace.durationMs,
-              });
-            } else {
-              trace.status = 'completed';
-              trace.result = boundedText;
-              emit({
-                type: 'tool_result',
-                toolCallId: trace.id,
-                status: 'completed',
-                result: boundedText,
-                durationMs: trace.durationMs,
-              });
-            }
-
-            messages.push({
-              role: 'tool',
-              tool_call_id: tc.id,
-              content: boundedText,
-            });
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            trace.status = 'error';
-            trace.error = errMsg;
-            trace.durationMs = Date.now() - startedAtMs;
-            emit({
-              type: 'tool_result',
-              toolCallId: trace.id,
-              status: 'error',
-              error: errMsg,
-              durationMs: trace.durationMs,
-            });
-            messages.push({
-              role: 'tool',
-              tool_call_id: tc.id,
-              content: `Araç çalıştırma hatası: ${errMsg}`,
-            });
+          if (shouldPauseForUser) {
+            reachedIterationLimit = false;
+            break;
           }
         }
 
-        if (shouldPauseForUser) {
-          reachedIterationLimit = false;
-          break;
+        if (reachedIterationLimit && !askUserPrompt) {
+          askUserPrompt = {
+            question: `Maksimum araç adım sınırına (${maxIterations}) ulaşıldı. Kaldığım yerden devam etmemi ister misiniz?`,
+            context:
+              'Karmaşık görevlerde daha yüksek adım limiti için .env dosyasında AGENT_MAX_ITERATIONS değerini artırabilirsiniz.',
+            options: ['Devam et'],
+          };
+          emit({ type: 'ask_user', prompt: askUserPrompt });
         }
-      }
-
-      if (reachedIterationLimit && !askUserPrompt) {
-        askUserPrompt = {
-          question: `Maksimum araç adım sınırına (${maxIterations}) ulaşıldı. Kaldığım yerden devam etmemi ister misiniz?`,
-          context:
-            'Karmaşık görevlerde daha yüksek adım limiti için .env dosyasında AGENT_MAX_ITERATIONS değerini artırabilirsiniz.',
-          options: ['Devam et'],
-        };
-        emit({ type: 'ask_user', prompt: askUserPrompt });
       }
 
       const assistantMsg: ChatMessage = {

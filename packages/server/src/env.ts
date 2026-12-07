@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { LlmProvider } from '@by-assistant/shared';
 import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -65,12 +67,92 @@ export function getLiteLLMConfig() {
   };
 }
 
+export const DEFAULT_COPILOT_ALLOWED_MCPS = [
+  'filesystem',
+  'terminal',
+  'browser',
+  'desktop',
+];
+
+const DEFAULT_COPILOT_MODELS = [
+  'claude-sonnet-4.5',
+  'gpt-5',
+  'gpt-4.1',
+  'gemini-2.5-pro',
+];
+
+export function parseModelSelection(activeModel: string): {
+  provider: LlmProvider;
+  model: string;
+} {
+  const trimmed = activeModel.trim();
+  if (trimmed.toLowerCase().startsWith('copilot:')) {
+    const modelName = trimmed.slice('copilot:'.length).trim() || DEFAULT_COPILOT_MODELS[0];
+    return { provider: 'copilot', model: modelName };
+  }
+  return { provider: 'litellm', model: trimmed };
+}
+
+export function detectCopilotCli(
+  env: NodeJS.ProcessEnv = process.env,
+  execFn: (file: string, args: string[]) => string = (file, args) =>
+    execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+): string | null {
+  const custom = (env.COPILOT_CLI_PATH ?? '').trim();
+  if (custom) {
+    return custom;
+  }
+  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  try {
+    const out = execFn(cmd, ['copilot']).trim();
+    const first = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+    return first || null;
+  } catch {
+    return null;
+  }
+}
+
+export function getCopilotConfig() {
+  const enabled = process.env.COPILOT_ENABLED !== 'false';
+  const cliPath = enabled ? detectCopilotCli() : null;
+  const modelsRaw = (process.env.COPILOT_MODELS ?? '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const models = modelsRaw.length > 0 ? modelsRaw : DEFAULT_COPILOT_MODELS;
+
+  const allowedRaw = (process.env.COPILOT_ALLOWED_MCPS ?? '').trim();
+  const allowAllByDefault = allowedRaw.toLowerCase() === 'all';
+  const defaultAllowedMcps = allowedRaw
+    ? allowAllByDefault
+      ? []
+      : allowedRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+    : DEFAULT_COPILOT_ALLOWED_MCPS;
+
+  return {
+    enabled,
+    available: Boolean(enabled && cliPath),
+    cliPath,
+    models,
+    allowAllByDefault,
+    defaultAllowedMcps,
+  };
+}
+
 export function getServerPort(): number {
   const parsed = Number(process.env.PORT ?? '3001');
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 3001;
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, min = 1, max = Number.MAX_SAFE_INTEGER): number {
+function parsePositiveInt(
+  raw: string | undefined,
+  fallback: number,
+  min = 1,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
   const parsed = Number(raw ?? '');
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
   return Math.min(max, Math.max(min, Math.floor(parsed)));

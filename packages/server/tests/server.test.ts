@@ -5,13 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ApprovalManager } from '../src/agent/approvalManager.js';
+import {
+  buildCopilotMcpConfigJson,
+  parseCopilotJsonLine,
+} from '../src/agent/copilot.js';
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
 import {
   detectRelevantCategories,
   selectNotesForContext,
 } from '../src/agent/promptBuilder.js';
 import { createApp } from '../src/app.js';
-import { getAgentRuntimeConfig } from '../src/env.js';
+import { getAgentRuntimeConfig, parseModelSelection } from '../src/env.js';
 import { McpManager } from '../src/mcp/manager.js';
 import { DataStore } from '../src/store/dataStore.js';
 
@@ -431,4 +435,118 @@ test('detectRelevantCategories and selectNotesForContext inject matching categor
   assert.ok(fullIds.has('n-1'), 'apigw category note must be in fullNotes');
   assert.equal(fullIds.has('n-2'), false, 'unrelated jira note should be indexed only');
   assert.ok(selected.indexOnlyNotes.some((n) => n.id === 'n-2'));
+});
+
+test('Copilot CLI helpers parse model selection, JSONL events, and build filtered MCP config', () => {
+  assert.deepEqual(parseModelSelection('gpt-4o'), {
+    provider: 'litellm',
+    model: 'gpt-4o',
+  });
+  assert.deepEqual(parseModelSelection('copilot:claude-sonnet-4.5'), {
+    provider: 'copilot',
+    model: 'claude-sonnet-4.5',
+  });
+
+  const deltaEvt = parseCopilotJsonLine(
+    '{"type":"assistant.message_delta","data":{"deltaContent":"Selam "}}',
+  );
+  assert.deepEqual(deltaEvt, { kind: 'text_delta', delta: 'Selam ' });
+
+  const startEvt = parseCopilotJsonLine(
+    '{"type":"tool.execution_start","data":{"toolCallId":"t1","toolName":"filesystem__read_file","arguments":{"path":"/tmp/a.txt"}}}',
+  );
+  assert.deepEqual(startEvt, {
+    kind: 'tool_start',
+    toolCallId: 't1',
+    toolName: 'filesystem__read_file',
+    args: { path: '/tmp/a.txt' },
+  });
+
+  const doneEvt = parseCopilotJsonLine(
+    '{"type":"tool.execution_complete","data":{"toolCallId":"t1","success":true,"result":"ok"}}',
+  );
+  assert.deepEqual(doneEvt, {
+    kind: 'tool_result',
+    toolCallId: 't1',
+    success: true,
+    result: 'ok',
+    error: undefined,
+  });
+
+  const mcpJson = buildCopilotMcpConfigJson([
+    {
+      id: 'filesystem',
+      label: 'FS',
+      description: '',
+      command: 'node',
+      args: ['fs.js'],
+      requiredEnvVars: [],
+      readTools: ['read_file'],
+      writeTools: [],
+      defaultRisk: 'read',
+    },
+  ]);
+  assert.deepEqual(Object.keys(mcpJson.mcpServers), ['filesystem']);
+  assert.equal(mcpJson.mcpServers.filesystem.type, 'local');
+});
+
+test('Switching to Copilot model restricts on-prem MCP servers and supports per-server Copilot access toggle', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-copilot-'));
+  const store = new DataStore(tmpDir, 'gpt-4o');
+  await store.init();
+  const mcpManager = new McpManager();
+  await mcpManager.initAll();
+
+  const app = createApp({ dataStore: store, mcpManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // Switch active model to Copilot
+    const setModelRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ activeModel: 'copilot:gpt-5' }),
+    });
+    assert.equal(setModelRes.status, 200);
+
+    const mcpRes = await fetch(`${baseUrl}/api/mcp/servers`);
+    const mcpJson = (await mcpRes.json()) as {
+      activeProvider: string;
+      servers: Array<{
+        id: string;
+        copilotAllowed: boolean;
+        availableForActiveProvider: boolean;
+      }>;
+    };
+    assert.equal(mcpJson.activeProvider, 'copilot');
+    assert.equal(
+      mcpJson.servers.find((s) => s.id === 'filesystem')?.availableForActiveProvider,
+      true,
+    );
+    assert.equal(
+      mcpJson.servers.find((s) => s.id === 'jira')?.availableForActiveProvider,
+      false,
+    );
+
+    // Explicitly allow Jira for Copilot
+    const allowRes = await fetch(`${baseUrl}/api/mcp/servers/jira/copilot-access`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowed: true }),
+    });
+    assert.equal(allowRes.status, 200);
+    const allowJson = (await allowRes.json()) as {
+      server: { id: string; copilotAllowed: boolean; availableForActiveProvider: boolean };
+    };
+    assert.equal(allowJson.server.copilotAllowed, true);
+    assert.equal(allowJson.server.availableForActiveProvider, true);
+  } finally {
+    await mcpManager.closeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

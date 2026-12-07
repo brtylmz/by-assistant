@@ -174,11 +174,13 @@ Kendi Kendini Geliştiren Kalıcı Hafıza (Otomatik Not Alma):
       const statusText =
         s.status === 'disabled'
           ? 'Devre dışı (kullanıcı kapattı)'
-          : s.status === 'connected'
-            ? `Hazır (${s.tools.length} araç)`
-            : s.status === 'unconfigured'
-              ? `Yapılandırılmamış (eksik: ${s.missingEnvVars.join(', ')})`
-              : `Durum: ${s.status}`;
+          : !s.availableForActiveProvider
+            ? `Aktif model sağlayıcısı için kapalı (${s.disabledReason ?? 'erişim kısıtlı'})`
+            : s.status === 'connected'
+              ? `Hazır (${s.tools.length} araç)`
+              : s.status === 'unconfigured'
+                ? `Yapılandırılmamış (eksik: ${s.missingEnvVars.join(', ')})`
+                : `Durum: ${s.status}`;
       return `- ${s.id} (${s.label}): ${statusText}`;
     })
     .join('\n');

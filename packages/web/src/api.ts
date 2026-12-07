@@ -3,7 +3,9 @@ import type {
   ChatStreamEvent,
   Conversation,
   ConversationSummary,
+  LlmProvider,
   McpServerInfo,
+  ModelOption,
   NoteCategory,
   UserNote,
 } from '@by-assistant/shared';
@@ -30,12 +32,19 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
-export async function getModels(): Promise<{
+export interface ModelsResponse {
   models: string[];
+  modelOptions: ModelOption[];
   source: 'litellm' | 'fallback';
   configured: boolean;
   defaultModel: string;
-}> {
+  providers: {
+    litellm: { configured: boolean; models: string[] };
+    copilot: { enabled: boolean; available: boolean; cliPath: string | null; models: string[] };
+  };
+}
+
+export async function getModels(): Promise<ModelsResponse> {
   return fetchJson('/api/models');
 }
 
@@ -123,9 +132,13 @@ export async function deleteNote(id: string): Promise<void> {
   });
 }
 
-export async function getMcpServers(): Promise<McpServerInfo[]> {
-  const res = await fetchJson<{ servers: McpServerInfo[] }>('/api/mcp/servers');
-  return res.servers;
+export async function getMcpServers(): Promise<{
+  activeProvider: LlmProvider;
+  servers: McpServerInfo[];
+}> {
+  return fetchJson<{ activeProvider: LlmProvider; servers: McpServerInfo[] }>(
+    '/api/mcp/servers',
+  );
 }
 
 export async function reconnectMcpServer(id: string): Promise<McpServerInfo> {
@@ -161,6 +174,20 @@ export async function toggleAllMcpServers(
     },
   );
   return res.servers;
+}
+
+export async function setMcpCopilotAccess(
+  id: string,
+  allowed: boolean,
+): Promise<McpServerInfo> {
+  const res = await fetchJson<{ server: McpServerInfo }>(
+    `/api/mcp/servers/${encodeURIComponent(id)}/copilot-access`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ allowed }),
+    },
+  );
+  return res.server;
 }
 
 export async function submitApproval(

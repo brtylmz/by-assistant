@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import type { ModelOption } from '@by-assistant/shared';
 import { z } from 'zod';
 import { fetchLiteLLMModels } from '../agent/litellm.js';
+import { getCopilotConfig } from '../env.js';
 import { DataStore, DEFAULT_SYSTEM_PROMPT } from '../store/dataStore.js';
 
 const UpdateSettingsSchema = z.object({
@@ -45,8 +47,42 @@ export function createConfigRouter(dataStore: DataStore): Router {
   const router = Router();
 
   router.get('/models', async (_req, res) => {
-    const result = await fetchLiteLLMModels();
-    res.json(result);
+    const litellm = await fetchLiteLLMModels();
+    const copilot = getCopilotConfig();
+
+    const modelOptions: ModelOption[] = [
+      ...litellm.models.map((m) => ({
+        id: m,
+        label: m,
+        provider: 'litellm' as const,
+        model: m,
+      })),
+      ...(copilot.enabled
+        ? copilot.models.map((m) => ({
+            id: `copilot:${m}`,
+            label: `${m} (Copilot CLI)`,
+            provider: 'copilot' as const,
+            model: m,
+          }))
+        : []),
+    ];
+
+    res.json({
+      ...litellm,
+      modelOptions,
+      providers: {
+        litellm: {
+          configured: litellm.configured,
+          models: litellm.models,
+        },
+        copilot: {
+          enabled: copilot.enabled,
+          available: copilot.available,
+          cliPath: copilot.cliPath,
+          models: copilot.models,
+        },
+      },
+    });
   });
 
   router.get('/settings', (_req, res) => {

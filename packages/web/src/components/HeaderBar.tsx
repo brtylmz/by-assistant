@@ -1,49 +1,88 @@
-import type { ApprovalMode } from '@by-assistant/shared';
-import { AlertTriangle, Cpu, ShieldCheck, Zap } from 'lucide-react';
+import type { ApprovalMode, ModelOption } from '@by-assistant/shared';
+import { AlertTriangle, Cpu, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 
 interface HeaderBarProps {
-  models: string[];
+  modelOptions: ModelOption[];
   activeModel: string;
   litellmConfigured: boolean;
+  copilotAvailable: boolean;
   approvalMode: ApprovalMode;
   onChangeModel: (model: string) => void;
   onChangeApprovalMode: (mode: ApprovalMode) => void;
 }
 
 export function HeaderBar({
-  models,
+  modelOptions,
   activeModel,
   litellmConfigured,
+  copilotAvailable,
   approvalMode,
   onChangeModel,
   onChangeApprovalMode,
 }: HeaderBarProps) {
-  const modelOptions = Array.from(new Set([activeModel, ...models].filter(Boolean)));
+  const isCopilotActive = activeModel.toLowerCase().startsWith('copilot:');
+  const litellmOpts = modelOptions.filter((m) => m.provider === 'litellm');
+  const copilotOpts = modelOptions.filter((m) => m.provider === 'copilot');
+
+  const hasActiveInList = modelOptions.some((m) => m.id === activeModel);
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-950/90 px-5 py-3">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5">
-          <Cpu className="h-4 w-4 text-cyan-400" />
+          {isCopilotActive ? (
+            <Sparkles className="h-4 w-4 text-violet-400" />
+          ) : (
+            <Cpu className="h-4 w-4 text-cyan-400" />
+          )}
           <span className="text-xs text-slate-400">Model:</span>
           <select
             value={activeModel}
             onChange={(e) => onChangeModel(e.target.value)}
             className="bg-transparent text-xs font-medium text-slate-100 outline-none"
           >
-            {modelOptions.map((m) => (
-              <option key={m} value={m} className="bg-slate-900 text-slate-100">
-                {m}
+            {!hasActiveInList && activeModel && (
+              <option value={activeModel} className="bg-slate-900 text-slate-100">
+                {activeModel}
               </option>
-            ))}
+            )}
+            {litellmOpts.length > 0 && (
+              <optgroup label="LiteLLM (Şirket On-Prem)" className="bg-slate-900 text-slate-400">
+                {litellmOpts.map((m) => (
+                  <option key={m.id} value={m.id} className="bg-slate-900 text-slate-100">
+                    {m.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {copilotOpts.length > 0 && (
+              <optgroup label="GitHub Copilot CLI" className="bg-slate-900 text-slate-400">
+                {copilotOpts.map((m) => (
+                  <option key={m.id} value={m.id} className="bg-slate-900 text-slate-100">
+                    {m.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </div>
 
-        {!litellmConfigured && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>LiteLLM .env eksik (LITELLM_BASE_URL / LITELLM_API_KEY)</span>
+        {isCopilotActive ? (
+          <div className="flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-200">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+            <span>
+              {copilotAvailable
+                ? 'Copilot CLI aktif · Şirket içi MCP erişimi kısıtlı'
+                : 'Copilot CLI (`copilot`) PATH içinde bulunamadı'}
+            </span>
           </div>
+        ) : (
+          !litellmConfigured && (
+            <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>LiteLLM .env eksik (LITELLM_BASE_URL / LITELLM_API_KEY)</span>
+            </div>
+          )
         )}
       </div>
 

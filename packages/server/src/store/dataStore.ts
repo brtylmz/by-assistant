@@ -9,7 +9,7 @@ import type {
   NoteCategory,
   UserNote,
 } from '@by-assistant/shared';
-import { WORKSPACE_ROOT } from '../env.js';
+import { getCopilotConfig, WORKSPACE_ROOT } from '../env.js';
 
 export const DEFAULT_SYSTEM_PROMPT = `Sen bir API Gateway mühendisinin on-prem şirket ortamındaki kişisel teknik asistanısın.
 Görevin:
@@ -55,6 +55,7 @@ interface PersistedConfig {
   settings: AppSettings;
   activeModelCustomized?: boolean;
   disabledMcpServers?: string[];
+  copilotAllowedMcps?: string[];
   notes: UserNote[];
 }
 
@@ -143,6 +144,11 @@ export class DataStore {
           (id): id is string => typeof id === 'string',
         );
       }
+      if (Array.isArray(parsed.copilotAllowedMcps)) {
+        this.config.copilotAllowedMcps = parsed.copilotAllowedMcps.filter(
+          (id): id is string => typeof id === 'string',
+        );
+      }
     } catch {
       await this.atomicWrite(this.configPath, this.config);
     }
@@ -219,6 +225,33 @@ export class DataStore {
     this.config.disabledMcpServers = enabled ? [] : Array.from(new Set(serverIds));
     await this.atomicWrite(this.configPath, this.config);
     return this.getDisabledMcpServers();
+  }
+
+  getCopilotAllowedMcps(allServerIds: string[]): string[] {
+    if (Array.isArray(this.config.copilotAllowedMcps)) {
+      return [...this.config.copilotAllowedMcps];
+    }
+    const cfg = getCopilotConfig();
+    if (cfg.allowAllByDefault) {
+      return [...allServerIds];
+    }
+    return [...cfg.defaultAllowedMcps];
+  }
+
+  async setCopilotMcpAllowed(
+    serverId: string,
+    allowed: boolean,
+    allServerIds: string[],
+  ): Promise<string[]> {
+    const current = new Set(this.getCopilotAllowedMcps(allServerIds));
+    if (allowed) {
+      current.add(serverId);
+    } else {
+      current.delete(serverId);
+    }
+    this.config.copilotAllowedMcps = Array.from(current);
+    await this.atomicWrite(this.configPath, this.config);
+    return this.getCopilotAllowedMcps(allServerIds);
   }
 
   listNotes(): UserNote[] {

@@ -1,0 +1,421 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { ChatStreamEvent, ToolCallTrace } from '@by-assistant/shared';
+import { getAgentRuntimeConfig, getCopilotConfig, WORKSPACE_ROOT } from '../env.js';
+import type { McpServerDefinition } from '../mcp/registry.js';
+
+export type ParsedCopilotEvent =
+  | { kind: 'text_delta'; delta: string }
+  | { kind: 'final_message'; content: string }
+  | {
+      kind: 'tool_start';
+      toolCallId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+    }
+  | {
+      kind: 'tool_result';
+      toolCallId: string;
+      success: boolean;
+      result?: string;
+      error?: string;
+    }
+  | { kind: 'error'; error: string }
+  | { kind: 'ignore' };
+
+interface CopilotJsonEnvelope {
+  type?: string;
+  data?: Record<string, unknown>;
+  error?: { message?: string } | string;
+}
+
+function parseMaybeObject(val: unknown): Record<string, unknown> {
+  if (!val) return {};
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return { raw: val };
+    }
+    return { raw: val };
+  }
+  return { value: val };
+}
+
+function formatResultString(val: unknown): string | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'string') return val;
+  try {
+    return JSON.stringify(val, null, 2);
+  } catch {
+    return String(val);
+  }
+}
+
+/**
+ * Parses a single JSONL (or plain text fallback) line emitted by
+ * `copilot -p ... --output-format json --silent`.
+ */
+export function parseCopilotJsonLine(rawLine: string): ParsedCopilotEvent {
+  const line = rawLine.trim();
+  if (!line) return { kind: 'ignore' };
+
+  if (!line.startsWith('{')) {
+    return { kind: 'text_delta', delta: `${rawLine}\n` };
+  }
+
+  let env: CopilotJsonEnvelope;
+  try {
+    env = JSON.parse(line) as CopilotJsonEnvelope;
+  } catch {
+    return { kind: 'text_delta', delta: `${rawLine}\n` };
+  }
+
+  const type = String(env.type ?? '');
+  const data = env.data ?? {};
+
+  if (type === 'assistant.message_delta') {
+    const delta =
+      typeof data.deltaContent === 'string'
+        ? data.deltaContent
+        : typeof data.delta === 'string'
+          ? data.delta
+          : '';
+    return delta ? { kind: 'text_delta', delta } : { kind: 'ignore' };
+  }
+
+  if (type === 'assistant.message') {
+    const content = typeof data.content === 'string' ? data.content : '';
+    return content ? { kind: 'final_message', content } : { kind: 'ignore' };
+  }
+
+  if (type === 'tool.execution_start') {
+    const toolCallId = String(
+      data.toolCallId ?? data.tool_call_id ?? data.id ?? crypto.randomUUID(),
+    );
+    const toolName = String(
+      data.toolName ?? data.tool_name ?? data.name ?? 'copilot_tool',
+    );
+    const args = parseMaybeObject(data.arguments ?? data.input ?? data.args);
+    return { kind: 'tool_start', toolCallId, toolName, args };
+  }
+
+  if (type === 'tool.execution_complete') {
+    const toolCallId = String(data.toolCallId ?? data.tool_call_id ?? data.id ?? '');
+    const success = data.success !== false && !data.error;
+    const result = formatResultString(data.result ?? data.output);
+    const error = data.error
+      ? typeof data.error === 'string'
+        ? data.error
+        : formatResultString(data.error)
+      : undefined;
+    return { kind: 'tool_result', toolCallId, success, result, error };
+  }
+
+  if (type === 'error' || type === 'session.error') {
+    const msg =
+      typeof data.message === 'string'
+        ? data.message
+        : typeof env.error === 'string'
+          ? env.error
+          : typeof env.error?.message === 'string'
+            ? env.error.message
+            : 'GitHub Copilot CLI hatası';
+    return { kind: 'error', error: msg };
+  }
+
+  return { kind: 'ignore' };
+}
+
+/**
+ * Builds the official Copilot CLI `--additional-mcp-config` JSON structure
+ * containing only enabled and Copilot-allowed MCP servers.
+ */
+export function buildCopilotMcpConfigJson(
+  definitions: McpServerDefinition[],
+): {
+  mcpServers: Record<
+    string,
+    { type: 'local'; command: string; args: string[]; env?: Record<string, string> }
+  >;
+} {
+  const mcpServers: Record<
+    string,
+    { type: 'local'; command: string; args: string[]; env?: Record<string, string> }
+  > = {};
+
+  for (const def of definitions) {
+    mcpServers[def.id] = {
+      type: 'local',
+      command: def.command,
+      args: def.args,
+      ...(def.env && Object.keys(def.env).length > 0 ? { env: def.env } : {}),
+    };
+  }
+
+  return { mcpServers };
+}
+
+function splitMcpToolName(rawName: string): { serverId: string; toolName: string } {
+  if (rawName.includes('__')) {
+    const idx = rawName.indexOf('__');
+    return {
+      serverId: rawName.slice(0, idx) || 'copilot',
+      toolName: rawName.slice(idx + 2) || rawName,
+    };
+  }
+  if (rawName.includes('-')) {
+    const idx = rawName.indexOf('-');
+    const maybeServer = rawName.slice(0, idx);
+    if (['filesystem', 'terminal', 'browser', 'desktop', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'outlook'].includes(maybeServer)) {
+      return { serverId: maybeServer, toolName: rawName.slice(idx + 1) };
+    }
+  }
+  return { serverId: 'copilot', toolName: rawName };
+}
+
+export async function runCopilotCliTurn(params: {
+  model: string;
+  systemPrompt: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  mcpDefinitions: McpServerDefinition[];
+  approvalMode: 'ask' | 'auto';
+  signal?: AbortSignal;
+  emit: (event: ChatStreamEvent) => void;
+}): Promise<{ content: string; toolCalls: ToolCallTrace[] }> {
+  const cfg = getCopilotConfig();
+  if (!cfg.enabled) {
+    throw new Error('GitHub Copilot CLI .env içinde COPILOT_ENABLED=false ile kapatılmış.');
+  }
+  const cliPath = cfg.cliPath;
+  if (!cliPath) {
+    throw new Error(
+      'GitHub Copilot CLI (`copilot`) sistemde bulunamadı. Kurup `copilot login` yaptıktan sonra yeniden deneyin veya .env içinde COPILOT_CLI_PATH tanımlayın.',
+    );
+  }
+
+  const recentTranscript = params.history
+    .slice(-8)
+    .map((m) => `${m.role === 'user' ? 'Kullanıcı' : 'Asistan'}: ${m.content}`)
+    .join('\n\n');
+
+  const combinedPrompt = `<SYSTEM_INSTRUCTIONS>
+${params.systemPrompt}
+
+Önemli Not (Copilot CLI Modu):
+- Şu an GitHub Copilot CLI sağlayıcısı üzerinden çalışıyorsun.
+- Yalnızca sana sunulan MCP araçlarını ve lokal araçları kullan; erişimin kapalı olan şirket içi MCP sunucularına ulaşmaya çalışma.
+</SYSTEM_INSTRUCTIONS>
+
+<CONVERSATION>
+${recentTranscript}
+</CONVERSATION>
+
+Son kullanıcı mesajına doğrudan yanıt ver.`;
+
+  const tempDir = path.join(os.tmpdir(), 'by-assistant-copilot');
+  await fs.mkdir(tempDir, { recursive: true });
+  const tempConfigPath = path.join(tempDir, `mcp-${crypto.randomUUID()}.json`);
+  const hasMcps = params.mcpDefinitions.length > 0;
+  if (hasMcps) {
+    await fs.writeFile(
+      tempConfigPath,
+      JSON.stringify(buildCopilotMcpConfigJson(params.mcpDefinitions), null, 2),
+      'utf8',
+    );
+  }
+
+  const args: string[] = [
+    '-p',
+    combinedPrompt,
+    '--model',
+    params.model,
+    '--output-format',
+    'json',
+    '--silent',
+    '--disable-builtin-mcps',
+  ];
+
+  if (params.approvalMode === 'auto' || hasMcps) {
+    args.push('--allow-all-tools');
+  }
+  if (hasMcps) {
+    args.push('--additional-mcp-config', `@${tempConfigPath}`);
+  }
+
+  const timeoutMs = getAgentRuntimeConfig().litellmTimeoutMs;
+  const startedAt = Date.now();
+  console.log(
+    `[copilot-cli] ${cliPath} --model ${params.model} | allowedMcps=[${params.mcpDefinitions.map((d) => d.id).join(',')}]`,
+  );
+
+  const toolCalls: ToolCallTrace[] = [];
+  const toolStartTimes = new Map<string, number>();
+  let streamedContent = '';
+  let finalMessageContent = '';
+  let lastError: string | null = null;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(cliPath, args, {
+        cwd: WORKSPACE_ROOT,
+        env: { ...process.env },
+        shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(cliPath),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      let stdoutBuffer = '';
+      let stderrText = '';
+      let settled = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        params.signal?.removeEventListener('abort', onAbort);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const onAbort = () => {
+        child.kill('SIGTERM');
+        setTimeout(() => {
+          if (!child.killed) child.kill('SIGKILL');
+        }, 1500).unref();
+        finish(new Error('İşlem kullanıcı tarafından durduruldu.'));
+      };
+
+      if (params.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      params.signal?.addEventListener('abort', onAbort, { once: true });
+
+      const timer = setTimeout(() => {
+        child.kill('SIGTERM');
+        finish(new Error(`Copilot CLI yanıtı ${Math.round(timeoutMs / 1000)}s zaman aşımına uğradı.`));
+      }, timeoutMs);
+
+      const handleLine = (line: string) => {
+        const parsed = parseCopilotJsonLine(line);
+        switch (parsed.kind) {
+          case 'text_delta':
+            streamedContent += parsed.delta;
+            params.emit({ type: 'text_delta', delta: parsed.delta });
+            break;
+          case 'final_message':
+            finalMessageContent = parsed.content;
+            break;
+          case 'tool_start': {
+            const { serverId, toolName } = splitMcpToolName(parsed.toolName);
+            const nowMs = Date.now();
+            toolStartTimes.set(parsed.toolCallId, nowMs);
+            const trace: ToolCallTrace = {
+              id: parsed.toolCallId,
+              serverId,
+              serverLabel: serverId === 'copilot' ? 'Copilot CLI' : serverId,
+              toolName,
+              risk: 'read',
+              args: parsed.args,
+              status: 'running',
+              startedAt: new Date(nowMs).toISOString(),
+            };
+            toolCalls.push(trace);
+            params.emit({ type: 'tool_start', toolCall: trace });
+            break;
+          }
+          case 'tool_result': {
+            const startMs = toolStartTimes.get(parsed.toolCallId) ?? Date.now();
+            const durationMs = Date.now() - startMs;
+            const status = parsed.success ? 'completed' : 'error';
+            const trace = toolCalls.find((t) => t.id === parsed.toolCallId);
+            if (trace) {
+              trace.status = status;
+              trace.result = parsed.result;
+              trace.error = parsed.error;
+              trace.durationMs = durationMs;
+            }
+            params.emit({
+              type: 'tool_result',
+              toolCallId: parsed.toolCallId,
+              status,
+              result: parsed.result,
+              error: parsed.error,
+              durationMs,
+            });
+            break;
+          }
+          case 'error':
+            lastError = parsed.error;
+            break;
+          case 'ignore':
+            break;
+        }
+      };
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdoutBuffer += chunk.toString('utf8');
+        let idx = stdoutBuffer.indexOf('\n');
+        while (idx !== -1) {
+          const line = stdoutBuffer.slice(0, idx);
+          stdoutBuffer = stdoutBuffer.slice(idx + 1);
+          handleLine(line);
+          idx = stdoutBuffer.indexOf('\n');
+        }
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderrText.length < 16_000) {
+          stderrText += chunk.toString('utf8');
+        }
+      });
+
+      child.on('error', (err) => {
+        finish(new Error(`Copilot CLI başlatılamadı: ${err.message}`));
+      });
+
+      child.on('close', (code) => {
+        if (stdoutBuffer.trim()) {
+          for (const rem of stdoutBuffer.split(/\r?\n/)) {
+            handleLine(rem);
+          }
+        }
+        if (code !== 0) {
+          const detail = lastError || stderrText.trim() || `Copilot CLI çıkış kodu: ${code}`;
+          finish(new Error(`Copilot CLI hatası: ${detail}`));
+          return;
+        }
+        if (lastError && !streamedContent && !finalMessageContent) {
+          finish(new Error(`Copilot CLI hatası: ${lastError}`));
+          return;
+        }
+        finish();
+      });
+    });
+  } finally {
+    if (hasMcps) {
+      await fs.rm(tempConfigPath, { force: true }).catch(() => {});
+    }
+  }
+
+  let content = streamedContent;
+  if (!content && finalMessageContent) {
+    content = finalMessageContent;
+    params.emit({ type: 'text_delta', delta: finalMessageContent });
+  }
+
+  console.log(
+    `[copilot-cli] Tamamlandı (${Date.now() - startedAt}ms) | chars=${content.length} | toolCalls=${toolCalls.length}`,
+  );
+
+  return { content, toolCalls };
+}

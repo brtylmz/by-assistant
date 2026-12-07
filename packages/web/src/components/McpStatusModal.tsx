@@ -1,14 +1,16 @@
-import type { McpServerInfo } from '@by-assistant/shared';
+import type { LlmProvider, McpServerInfo } from '@by-assistant/shared';
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Loader2,
+  Lock,
   Power,
   PowerOff,
   RefreshCw,
   Server,
+  Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
@@ -16,20 +18,24 @@ import { useState } from 'react';
 
 interface McpStatusModalProps {
   open: boolean;
+  activeProvider: LlmProvider;
   servers: McpServerInfo[];
   onClose: () => void;
   onReconnect: (serverId: string) => Promise<void>;
   onToggleServer: (serverId: string, enabled: boolean) => Promise<void>;
   onToggleAllServers: (enabled: boolean) => Promise<void>;
+  onToggleCopilotAccess: (serverId: string, allowed: boolean) => Promise<void>;
 }
 
 export function McpStatusModal({
   open,
+  activeProvider,
   servers,
   onClose,
   onReconnect,
   onToggleServer,
   onToggleAllServers,
+  onToggleCopilotAccess,
 }: McpStatusModalProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -39,8 +45,9 @@ export function McpStatusModal({
   if (!open) return null;
 
   const enabledCount = servers.filter((s) => s.enabled).length;
+  const availableCount = servers.filter((s) => s.availableForActiveProvider).length;
   const activeToolsCount = servers
-    .filter((s) => s.enabled)
+    .filter((s) => s.availableForActiveProvider)
     .reduce((sum, s) => sum + s.tools.length, 0);
 
   const handleReconnect = async (id: string) => {
@@ -81,7 +88,10 @@ export function McpStatusModal({
                 MCP Sunucuları & Araçlar
               </h2>
               <p className="text-xs text-slate-400">
-                {enabledCount}/{servers.length} sunucu açık · {activeToolsCount} aktif araç LLM'e sunuluyor
+                {availableCount}/{servers.length} aktif ({activeToolsCount} araç) · Sağlayıcı:{' '}
+                <span className="font-semibold text-slate-200">
+                  {activeProvider === 'copilot' ? 'GitHub Copilot CLI' : 'LiteLLM'}
+                </span>
               </p>
             </div>
           </div>
@@ -115,19 +125,40 @@ export function McpStatusModal({
           </div>
         </div>
 
+        {activeProvider === 'copilot' && (
+          <div className="flex items-center gap-2.5 border-b border-violet-500/20 bg-violet-950/30 px-5 py-2.5 text-xs text-violet-200">
+            <Sparkles className="h-4 w-4 shrink-0 text-violet-400" />
+            <span>
+              <strong>Copilot CLI Modu:</strong> Şirket içi on-prem araçlar (Jira, Confluence, GitLab, OpenSearch, InfluxDB, Outlook) güvenlik nedeniyle varsayılan olarak kapalıdır. İsterseniz kartların altındaki <strong>Copilot Erişimi</strong> kutusuyla tek tek açabilirsiniz.
+            </span>
+          </div>
+        )}
+
         <div className="grid flex-1 gap-3 overflow-y-auto p-5 md:grid-cols-2">
           {servers.map((s) => {
             const isExpanded = expandedId === s.id;
             const isBusy = togglingId === s.id || togglingAll;
+            const blockedByCopilot =
+              s.enabled && activeProvider === 'copilot' && !s.copilotAllowed;
+
             const statusBadge = (() => {
+              if (!s.enabled) {
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400">
+                    <PowerOff className="h-3 w-3" />
+                    Kapalı
+                  </span>
+                );
+              }
+              if (blockedByCopilot) {
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-300">
+                    <Lock className="h-3 w-3" />
+                    Copilot&apos;ta Kapalı
+                  </span>
+                );
+              }
               switch (s.status) {
-                case 'disabled':
-                  return (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-400">
-                      <PowerOff className="h-3 w-3" />
-                      Kapalı
-                    </span>
-                  );
                 case 'connected':
                   return (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
@@ -156,9 +187,9 @@ export function McpStatusModal({
               <div
                 key={s.id}
                 className={`flex flex-col rounded-xl border p-4 transition ${
-                  s.enabled
+                  s.availableForActiveProvider
                     ? 'border-slate-800 bg-slate-950/70'
-                    : 'border-slate-800/60 bg-slate-950/30 opacity-70'
+                    : 'border-slate-800/60 bg-slate-950/30 opacity-75'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -211,7 +242,7 @@ export function McpStatusModal({
                   </div>
                 </div>
 
-                {s.enabled && s.missingEnvVars.length > 0 && (
+                {s.enabled && !blockedByCopilot && s.missingEnvVars.length > 0 && (
                   <div className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5 text-[11px] text-amber-300">
                     <div className="font-semibold">Eksik .env Değişkenleri:</div>
                     <ul className="mt-1 list-disc pl-4 font-mono">
@@ -228,58 +259,60 @@ export function McpStatusModal({
                   </div>
                 )}
 
-                <div className="mt-3 border-t border-slate-800/80 pt-2.5">
-                  {s.enabled ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedId(isExpanded ? null : s.id)}
-                        className="flex w-full items-center justify-between text-xs font-medium text-slate-300 hover:text-white"
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <Wrench className="h-3.5 w-3.5 text-cyan-400" />
-                          Keşfedilen Araçlar ({s.tools.length})
-                        </span>
-                        {isExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                <div className="mt-3 flex items-center justify-between border-t border-slate-800/80 pt-2.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={s.copilotAllowed}
+                      onChange={(e) => onToggleCopilotAccess(s.id, e.target.checked)}
+                      className="h-3.5 w-3.5 accent-violet-500"
+                    />
+                    <span>Copilot Erişimi</span>
+                  </label>
 
-                      {isExpanded && (
-                        <ul className="mt-2 space-y-1.5">
-                          {s.tools.map((t) => (
-                            <li
-                              key={t.fullName}
-                              className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-2"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <code className="font-mono text-[11px] font-semibold text-cyan-300">
-                                  {t.name}
-                                </code>
-                                <span
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                    t.risk === 'write'
-                                      ? 'bg-amber-500/15 text-amber-300'
-                                      : 'bg-slate-800 text-slate-400'
-                                  }`}
-                                >
-                                  {t.risk === 'write' ? 'WRITE' : 'READ'}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 text-[11px] text-slate-400">{t.description}</p>
-                            </li>
-                          ))}
-                        </ul>
+                  {s.enabled && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : s.id)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white"
+                    >
+                      <Wrench className="h-3.5 w-3.5 text-cyan-400" />
+                      Araçlar ({s.tools.length})
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
                       )}
-                    </>
-                  ) : (
-                    <div className="text-[11px] text-slate-500">
-                      Bu MCP sunucusu şu anda kapalı. Araçları sohbete dahil edilmiyor.
-                    </div>
+                    </button>
                   )}
                 </div>
+
+                {s.enabled && isExpanded && (
+                  <ul className="mt-2 space-y-1.5">
+                    {s.tools.map((t) => (
+                      <li
+                        key={t.fullName}
+                        className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <code className="font-mono text-[11px] font-semibold text-cyan-300">
+                            {t.name}
+                          </code>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              t.risk === 'write'
+                                ? 'bg-amber-500/15 text-amber-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {t.risk === 'write' ? 'WRITE' : 'READ'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-400">{t.description}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             );
           })}

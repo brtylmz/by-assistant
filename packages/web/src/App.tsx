@@ -3,7 +3,9 @@ import type {
   ApprovalMode,
   ChatMessage,
   ConversationSummary,
+  LlmProvider,
   McpServerInfo,
+  ModelOption,
   NoteCategory,
   ToolCallTrace,
   UserNote,
@@ -22,6 +24,7 @@ import {
   getNotes,
   getSettings,
   reconnectMcpServer,
+  setMcpCopilotAccess,
   streamChat,
   submitApproval,
   toggleAllMcpServers,
@@ -45,8 +48,10 @@ export function App() {
     approvalMode: 'ask',
     activeModel: 'gpt-4o',
   });
-  const [models, setModels] = useState<string[]>([]);
+  const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [litellmConfigured, setLitellmConfigured] = useState(true);
+  const [copilotAvailable, setCopilotAvailable] = useState(false);
+  const [activeProvider, setActiveProvider] = useState<LlmProvider>('litellm');
   const [notes, setNotes] = useState<UserNote[]>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
 
@@ -64,7 +69,7 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [convs, cfg, modelInfo, notesList, mcpList] = await Promise.all([
+    const [convs, cfg, modelInfo, notesList, mcpInfo] = await Promise.all([
       getConversations(),
       getSettings(),
       getModels(),
@@ -73,10 +78,12 @@ export function App() {
     ]);
     setConversations(convs);
     setSettings(cfg.settings);
-    setModels(modelInfo.models);
+    setModelOptions(modelInfo.modelOptions);
     setLitellmConfigured(modelInfo.configured);
+    setCopilotAvailable(modelInfo.providers.copilot.available);
     setNotes(notesList);
-    setServers(mcpList);
+    setServers(mcpInfo.servers);
+    setActiveProvider(mcpInfo.activeProvider);
 
     if (convs.length > 0 && !activeConvId) {
       const first = await getConversation(convs[0].id);
@@ -300,9 +307,16 @@ export function App() {
     }
   };
 
+  const refreshMcp = useCallback(async () => {
+    const info = await getMcpServers();
+    setServers(info.servers);
+    setActiveProvider(info.activeProvider);
+  }, []);
+
   const handleChangeModel = async (activeModel: string) => {
     const updated = await updateSettings({ activeModel });
     setSettings(updated);
+    await refreshMcp();
   };
 
   const handleChangeApprovalMode = async (approvalMode: ApprovalMode) => {
@@ -326,9 +340,10 @@ export function App() {
 
       <main className="flex min-w-0 flex-1 flex-col">
         <HeaderBar
-          models={models}
+          modelOptions={modelOptions}
           activeModel={settings.activeModel}
           litellmConfigured={litellmConfigured}
+          copilotAvailable={copilotAvailable}
           approvalMode={settings.approvalMode}
           onChangeModel={handleChangeModel}
           onChangeApprovalMode={handleChangeApprovalMode}
@@ -386,18 +401,23 @@ export function App() {
 
       <McpStatusModal
         open={mcpModalOpen}
+        activeProvider={activeProvider}
         servers={servers}
         onClose={() => setMcpModalOpen(false)}
         onReconnect={async (serverId) => {
           await reconnectMcpServer(serverId);
-          setServers(await getMcpServers());
+          await refreshMcp();
         }}
         onToggleServer={async (serverId, enabled) => {
           await toggleMcpServer(serverId, enabled);
-          setServers(await getMcpServers());
+          await refreshMcp();
         }}
         onToggleAllServers={async (enabled) => {
           setServers(await toggleAllMcpServers(enabled));
+        }}
+        onToggleCopilotAccess={async (serverId, allowed) => {
+          await setMcpCopilotAccess(serverId, allowed);
+          await refreshMcp();
         }}
       />
     </div>

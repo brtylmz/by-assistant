@@ -42,8 +42,10 @@ export function Sidebar({
   onOpenNotesModal,
   onOpenMcpModal,
 }: SidebarProps) {
-  const readyServers = servers.filter((s) => s.status === 'connected').length;
-  const enabledServers = servers.filter((s) => s.enabled).length;
+  const readyServers = servers.filter(
+    (s) => s.availableForActiveProvider && s.status === 'connected',
+  ).length;
+  const availableServers = servers.filter((s) => s.availableForActiveProvider).length;
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/90">
@@ -144,7 +146,7 @@ export function Sidebar({
             MCP Araçları & Bağlantılar
           </span>
           <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-            {readyServers}/{enabledServers} hazır
+            {readyServers}/{availableServers} hazır
           </span>
         </button>
       </div>

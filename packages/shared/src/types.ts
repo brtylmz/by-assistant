@@ -1,5 +1,13 @@
 export type ApprovalMode = 'ask' | 'auto';
+export type LlmProvider = 'litellm' | 'copilot';
 export type ToolRisk = 'read' | 'write';
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  provider: LlmProvider;
+  model: string;
+}
 export type NoteCategory =
   | 'local_git'
   | 'jira'
@@ -101,6 +109,9 @@ export interface McpServerInfo {
   label: string;
   description: string;
   enabled: boolean;
+  copilotAllowed: boolean;
+  availableForActiveProvider: boolean;
+  disabledReason?: string;
   status: McpServerStatus;
   error?: string;
   requiredEnvVars: string[];

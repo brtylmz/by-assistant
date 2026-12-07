@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { McpServerInfo, McpToolInfo, ToolRisk } from '@by-assistant/shared';
+import type { LlmProvider, McpServerInfo, McpToolInfo, ToolRisk } from '@by-assistant/shared';
 import { getAgentRuntimeConfig } from '../env.js';
 import {
   getMissingEnvVars,
@@ -185,13 +185,26 @@ export class McpManager {
     return this.getServersInfo().find((s) => s.id === serverId) ?? null;
   }
 
-  getServersInfo(): McpServerInfo[] {
+  getServersInfo(options?: {
+    activeProvider?: LlmProvider;
+    copilotAllowedIds?: Set<string>;
+  }): McpServerInfo[] {
+    const activeProvider = options?.activeProvider ?? 'litellm';
+    const allowedSet = options?.copilotAllowedIds;
+
     const list: McpServerInfo[] = [];
     for (const entry of this.servers.values()) {
       const missingEnvVars = getMissingEnvVars(entry.def);
+      const copilotAllowed = allowedSet ? allowedSet.has(entry.def.id) : true;
+      const availableForActiveProvider =
+        entry.enabled && (activeProvider !== 'copilot' || copilotAllowed);
+
       let status: McpServerInfo['status'];
+      let disabledReason: string | undefined;
+
       if (!entry.enabled) {
         status = 'disabled';
+        disabledReason = 'Kullanıcı tarafından kapatıldı';
       } else if (entry.error) {
         status = 'error';
       } else if (!entry.connected) {
@@ -202,11 +215,19 @@ export class McpManager {
         status = 'connected';
       }
 
+      if (entry.enabled && activeProvider === 'copilot' && !copilotAllowed) {
+        disabledReason =
+          'Copilot (harici bulut) modeli seçiliyken güvenlik nedeniyle kapalı; Copilot Erişimi ile açılabilir.';
+      }
+
       list.push({
         id: entry.def.id,
         label: entry.def.label,
         description: entry.def.description,
         enabled: entry.enabled,
+        copilotAllowed,
+        availableForActiveProvider,
+        disabledReason,
         status,
         error: entry.error,
         requiredEnvVars: entry.def.requiredEnvVars,
@@ -215,6 +236,16 @@ export class McpManager {
       });
     }
     return list;
+  }
+
+  getServerDefinitions(filterIds?: Set<string>): McpServerDefinition[] {
+    const defs: McpServerDefinition[] = [];
+    for (const entry of this.servers.values()) {
+      if (!entry.enabled) continue;
+      if (filterIds && !filterIds.has(entry.def.id)) continue;
+      defs.push(entry.def);
+    }
+    return defs;
   }
 
   getTool(fullName: string): RegisteredTool | undefined {
