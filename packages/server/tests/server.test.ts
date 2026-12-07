@@ -4,12 +4,16 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import type { ChatStreamEvent } from '@by-assistant/shared';
 import { ApprovalManager } from '../src/agent/approvalManager.js';
 import {
+  buildCopilotCliArgs,
   buildCopilotMcpConfigJson,
+  isCopilotPermissionDenied,
   parseCopilotJsonLine,
 } from '../src/agent/copilot.js';
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
+import { AgentOrchestrator } from '../src/agent/orchestrator.js';
 import {
   detectRelevantCategories,
   selectNotesForContext,
@@ -547,6 +551,144 @@ test('Switching to Copilot model restricts on-prem MCP servers and supports per-
   } finally {
     await mcpManager.closeAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Copilot CLI permission helpers build allow flags and detect interactive denials', () => {
+  const safeArgs = buildCopilotCliArgs({
+    prompt: 'merhaba',
+    model: 'gpt-5',
+    allowAll: false,
+  });
+  assert.equal(safeArgs.includes('--allow-all-tools'), false);
+  assert.equal(safeArgs.includes('--allow-all-paths'), false);
+  assert.equal(safeArgs.includes('--allow-all-urls'), false);
+
+  const fullArgs = buildCopilotCliArgs({
+    prompt: 'dosyayi oku',
+    model: 'gpt-5',
+    allowAll: true,
+    tempConfigPath: '/tmp/mcp.json',
+  });
+  assert.ok(fullArgs.includes('--allow-all-tools'));
+  assert.ok(fullArgs.includes('--allow-all-paths'));
+  assert.ok(fullArgs.includes('--allow-all-urls'));
+  assert.ok(fullArgs.includes('--additional-mcp-config'));
+  assert.ok(fullArgs.includes('@/tmp/mcp.json'));
+
+  assert.equal(
+    isCopilotPermissionDenied(
+      'Permission denied because no interactive user response was available. Retry in an interactive session so the user can approve it',
+    ),
+    true,
+  );
+  assert.equal(isCopilotPermissionDenied('Normal başarılı yanıt'), false);
+});
+
+test('Copilot CLI triggers UI approval on permission denial in ask mode and retries with full permissions', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-copilot-perm-'));
+  const mockCliPath = path.join(tmpDir, 'mock-copilot.mjs');
+  const invocationLogPath = path.join(tmpDir, 'invocations.jsonl');
+
+  const mockScript = `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(invocationLogPath)}, JSON.stringify(args) + '\\n');
+const hasAll =
+  args.includes('--allow-all-tools') &&
+  args.includes('--allow-all-paths') &&
+  args.includes('--allow-all-urls');
+if (!hasAll) {
+  console.log(JSON.stringify({
+    type: 'assistant.message',
+    data: { content: 'Permission denied because no interactive user response was available. Retry in an interactive session so the user can approve it.' }
+  }));
+  process.exit(1);
+}
+console.log(JSON.stringify({
+  type: 'assistant.message_delta',
+  data: { deltaContent: 'Copilot izinlerle başarıyla tamamladı.' }
+}));
+`;
+
+  await fs.writeFile(mockCliPath, mockScript, 'utf8');
+  await fs.chmod(mockCliPath, 0o755);
+
+  const prevCliPath = process.env.COPILOT_CLI_PATH;
+  const prevEnabled = process.env.COPILOT_ENABLED;
+  const prevAllowAll = process.env.COPILOT_ALLOW_ALL;
+  process.env.COPILOT_CLI_PATH = mockCliPath;
+  process.env.COPILOT_ENABLED = 'true';
+  process.env.COPILOT_ALLOW_ALL = 'false';
+
+  const store = new DataStore(tmpDir, 'copilot:gpt-5');
+  await store.init();
+  await store.updateSettings({ approvalMode: 'ask', activeModel: 'copilot:gpt-5' });
+  const mcpManager = new McpManager();
+  const approvalManager = new ApprovalManager();
+  const orchestrator = new AgentOrchestrator(store, mcpManager, approvalManager);
+
+  try {
+    const conv = await store.createConversation('Copilot Test');
+    const events: ChatStreamEvent[] = [];
+
+    await orchestrator.runChatTurn({
+      conversationId: conv.id,
+      userMessage: 'workspace dışındaki dosyayı oku',
+      emit: (evt) => {
+        events.push(evt);
+        if (evt.type === 'tool_approval_required') {
+          setImmediate(() => {
+            approvalManager.resolveApproval(evt.approvalId, {
+              approved: true,
+              switchToAuto: true,
+            });
+          });
+        }
+      },
+    });
+
+    assert.equal(
+      events.some((e) => e.type === 'tool_approval_required'),
+      true,
+      'expected Copilot permission denial to trigger UI approval request',
+    );
+    const doneEvt = events.find(
+      (e): e is Extract<ChatStreamEvent, { type: 'done' }> => e.type === 'done',
+    );
+    assert.ok(doneEvt, 'expected done event after Copilot permission approval');
+    assert.equal(doneEvt.message.content, 'Copilot izinlerle başarıyla tamamladı.');
+    assert.equal(store.getSettings().approvalMode, 'auto');
+
+    // Next turn in auto mode should invoke Copilot CLI once with all permission flags
+    await orchestrator.runChatTurn({
+      conversationId: conv.id,
+      userMessage: 'tekrar dene',
+      emit: () => {},
+    });
+
+    const logLines = (await fs.readFile(invocationLogPath, 'utf8'))
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l) as string[]);
+
+    assert.equal(logLines.length, 3);
+    assert.equal(logLines[0].includes('--allow-all-tools'), false);
+    assert.ok(logLines[1].includes('--allow-all-tools'));
+    assert.ok(logLines[1].includes('--allow-all-paths'));
+    assert.ok(logLines[1].includes('--allow-all-urls'));
+    assert.ok(logLines[2].includes('--allow-all-tools'));
+    assert.ok(logLines[2].includes('--allow-all-paths'));
+    assert.ok(logLines[2].includes('--allow-all-urls'));
+  } finally {
+    if (prevCliPath === undefined) delete process.env.COPILOT_CLI_PATH;
+    else process.env.COPILOT_CLI_PATH = prevCliPath;
+    if (prevEnabled === undefined) delete process.env.COPILOT_ENABLED;
+    else process.env.COPILOT_ENABLED = prevEnabled;
+    if (prevAllowAll === undefined) delete process.env.COPILOT_ALLOW_ALL;
+    else process.env.COPILOT_ALLOW_ALL = prevAllowAll;
+
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

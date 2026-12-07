@@ -6,7 +6,7 @@ import type {
   NoteCategory,
   ToolCallTrace,
 } from '@by-assistant/shared';
-import { getAgentRuntimeConfig, parseModelSelection } from '../env.js';
+import { getAgentRuntimeConfig, getCopilotConfig, parseModelSelection } from '../env.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { DataStore } from '../store/dataStore.js';
 import type { ApprovalManager } from './approvalManager.js';
@@ -236,27 +236,121 @@ export class AgentOrchestrator {
 
       if (provider === 'copilot') {
         const copilotMcps = this.mcpManager.getServerDefinitions(copilotAllowedSet);
-        const copilotRes = await runCopilotCliTurn({
+        const copilotHistory = conversation.messages.map((m) => ({
+          role: m.role,
+          content: m.askUser
+            ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
+            : m.content,
+        }));
+        const copilotCfg = getCopilotConfig();
+        const initialAllowAll = settings.approvalMode === 'auto' || copilotCfg.allowAllPermissions;
+        const forwardCopilotEvent = (evt: ChatStreamEvent) => {
+          if (evt.type === 'text_delta') {
+            accumulatedText += evt.delta;
+          }
+          emit(evt);
+        };
+
+        const firstRes = await runCopilotCliTurn({
           model: resolvedModel,
           systemPrompt,
-          history: conversation.messages.map((m) => ({
-            role: m.role,
-            content: m.askUser
-              ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
-              : m.content,
-          })),
+          history: copilotHistory,
           mcpDefinitions: copilotMcps,
-          approvalMode: settings.approvalMode,
+          allowAll: initialAllowAll,
+          bufferText: !initialAllowAll,
           signal: abortController.signal,
-          emit: (evt) => {
-            if (evt.type === 'text_delta') {
-              accumulatedText += evt.delta;
-            }
-            emit(evt);
-          },
+          emit: forwardCopilotEvent,
         });
-        accumulatedText = copilotRes.content;
-        toolCallsTrace.push(...copilotRes.toolCalls);
+        toolCallsTrace.push(...firstRes.toolCalls);
+
+        if (!initialAllowAll && firstRes.permissionDenied) {
+          const approvalId = crypto.randomUUID();
+          const startedAtMs = Date.now();
+          const approvalTrace: ToolCallTrace = {
+            id: crypto.randomUUID(),
+            serverId: 'copilot',
+            serverLabel: 'GitHub Copilot CLI',
+            toolName: 'approve_copilot_permissions',
+            risk: 'write',
+            args: {
+              model: resolvedModel,
+              izinler: ['--allow-all-tools', '--allow-all-paths', '--allow-all-urls'],
+              neden:
+                firstRes.permissionDeniedReason ??
+                'Copilot CLI araç, dosya yolu veya URL erişimi için onay istiyor.',
+              ...(firstRes.deniedTools.length > 0
+                ? { engellenenAraclar: firstRes.deniedTools }
+                : {}),
+            },
+            status: 'pending_approval',
+            approvalId,
+            startedAt: new Date(startedAtMs).toISOString(),
+          };
+          toolCallsTrace.push(approvalTrace);
+          emit({ type: 'tool_start', toolCall: approvalTrace });
+          emit({ type: 'tool_approval_required', approvalId, toolCall: approvalTrace });
+
+          const decision = await this.approvalManager.requestApproval(runId, approvalId);
+          emit({
+            type: 'tool_approval_resolved',
+            approvalId,
+            toolCallId: approvalTrace.id,
+            decision: decision.approved ? 'approve' : 'reject',
+            reason: decision.reason,
+          });
+
+          if (decision.switchToAuto) {
+            await this.dataStore.updateSettings({ approvalMode: 'auto' });
+          }
+
+          if (!decision.approved) {
+            const rejectMsg = decision.reason
+              ? `Kullanıcı Copilot CLI izinlerini reddetti: ${decision.reason}`
+              : 'Kullanıcı Copilot CLI araç/dizin/URL izinlerini onaylamadı.';
+            approvalTrace.status = 'rejected';
+            approvalTrace.error = rejectMsg;
+            approvalTrace.durationMs = Date.now() - startedAtMs;
+            emit({
+              type: 'tool_result',
+              toolCallId: approvalTrace.id,
+              status: 'rejected',
+              error: rejectMsg,
+              durationMs: approvalTrace.durationMs,
+            });
+            const cancelReply = decision.reason
+              ? `GitHub Copilot CLI izinleri onaylanmadığı için işlem durduruldu (${decision.reason}).`
+              : 'GitHub Copilot CLI araç/dizin/URL izinleri onaylanmadığı için işlem çalıştırılmadı. İsterseniz üst çubuktan **Otomatik** moda geçip tekrar deneyebilirsiniz.';
+            accumulatedText = cancelReply;
+            emit({ type: 'text_delta', delta: cancelReply });
+          } else {
+            const approvedMsg = 'Copilot CLI izinleri onaylandı, istek yeniden çalıştırılıyor.';
+            approvalTrace.status = 'completed';
+            approvalTrace.result = approvedMsg;
+            approvalTrace.durationMs = Date.now() - startedAtMs;
+            emit({
+              type: 'tool_result',
+              toolCallId: approvalTrace.id,
+              status: 'completed',
+              result: approvedMsg,
+              durationMs: approvalTrace.durationMs,
+            });
+
+            const retryRes = await runCopilotCliTurn({
+              model: resolvedModel,
+              systemPrompt,
+              history: copilotHistory,
+              mcpDefinitions: copilotMcps,
+              allowAll: true,
+              bufferText: false,
+              signal: abortController.signal,
+              emit: forwardCopilotEvent,
+            });
+            accumulatedText = retryRes.content;
+            toolCallsTrace.push(...retryRes.toolCalls);
+          }
+        } else {
+          accumulatedText = firstRes.content;
+        }
       } else {
         const historyMessages: OpenAIChatMessage[] = conversation.messages.map((m) => ({
           role: m.role,

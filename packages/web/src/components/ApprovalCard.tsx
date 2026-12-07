@@ -17,6 +17,9 @@ export function ApprovalCard({ approvalId, toolCall, onDecision }: ApprovalCardP
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const isCopilotPermission =
+    toolCall.serverId === 'copilot' && toolCall.toolName === 'approve_copilot_permissions';
+
   const handle = async (decision: 'approve' | 'reject', switchToAuto = false) => {
     setSubmitting(true);
     try {
@@ -38,16 +41,28 @@ export function ApprovalCard({ approvalId, toolCall, onDecision }: ApprovalCardP
         <div className="min-w-0 flex-1 space-y-2.5">
           <div>
             <div className="text-xs font-semibold text-amber-200">
-              Yazma İşlemi Onayı Bekleniyor
+              {isCopilotPermission
+                ? 'Copilot CLI İzin Onayı Bekleniyor'
+                : 'Yazma İşlemi Onayı Bekleniyor'}
             </div>
-            <div className="mt-0.5 text-xs text-slate-300">
-              <span className="font-semibold text-cyan-300">{toolCall.serverLabel}</span>{' '}
-              üzerinde{' '}
-              <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-amber-300">
-                {toolCall.toolName}
-              </code>{' '}
-              aracı çalıştırılmak isteniyor:
-            </div>
+            {isCopilotPermission ? (
+              <div className="mt-0.5 text-xs text-slate-300">
+                GitHub Copilot CLI bu işlemi tamamlamak için araç, dosya yolu ve URL erişim izni
+                istiyor. <strong className="text-emerald-300">Onayla</strong> bu yanıt için izin
+                verip işlemi yeniden çalıştırır;{' '}
+                <strong className="text-amber-300">Otomatik Moda Geç &amp; Onayla</strong> bundan
+                sonra sormadan onaylar.
+              </div>
+            ) : (
+              <div className="mt-0.5 text-xs text-slate-300">
+                <span className="font-semibold text-cyan-300">{toolCall.serverLabel}</span>{' '}
+                üzerinde{' '}
+                <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-amber-300">
+                  {toolCall.toolName}
+                </code>{' '}
+                aracı çalıştırılmak isteniyor:
+              </div>
+            )}
           </div>
 
           <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 font-mono text-[11px] text-slate-200">

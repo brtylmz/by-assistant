@@ -132,6 +132,8 @@ export function getCopilotConfig() {
           .filter(Boolean)
     : DEFAULT_COPILOT_ALLOWED_MCPS;
 
+  const allowAllPermissions = process.env.COPILOT_ALLOW_ALL === 'true';
+
   return {
     enabled,
     available: Boolean(enabled && cliPath),
@@ -139,6 +141,7 @@ export function getCopilotConfig() {
     models,
     allowAllByDefault,
     defaultAllowedMcps,
+    allowAllPermissions,
   };
 }
 

@@ -183,15 +183,81 @@ function splitMcpToolName(rawName: string): { serverId: string; toolName: string
   return { serverId: 'copilot', toolName: rawName };
 }
 
+export interface CopilotCliDeniedTool {
+  serverId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  error?: string;
+}
+
+export interface CopilotCliTurnResult {
+  content: string;
+  toolCalls: ToolCallTrace[];
+  permissionDenied: boolean;
+  permissionDeniedReason?: string;
+  deniedTools: CopilotCliDeniedTool[];
+}
+
+const COPILOT_PERMISSION_DENIED_RE =
+  /permission denied|no interactive user response|could not request permission|interactive session so the user can approve|requires user approval|approval required/i;
+
+/**
+ * Checks whether Copilot CLI output/error text indicates a non-interactive permission denial.
+ */
+export function isCopilotPermissionDenied(text?: string | null): boolean {
+  if (!text) return false;
+  return COPILOT_PERMISSION_DENIED_RE.test(text);
+}
+
+/**
+ * Builds official GitHub Copilot CLI non-interactive arguments.
+ * When `allowAll` is true, passes `--allow-all-tools`, `--allow-all-paths`,
+ * and `--allow-all-urls` so tools, paths outside workspace, and URLs are approved cleanly.
+ */
+export function buildCopilotCliArgs(params: {
+  prompt: string;
+  model: string;
+  allowAll: boolean;
+  tempConfigPath?: string;
+}): string[] {
+  const args: string[] = [
+    '-p',
+    params.prompt,
+    '--model',
+    params.model,
+    '--output-format',
+    'json',
+    '--silent',
+    '--disable-builtin-mcps',
+  ];
+
+  if (params.allowAll) {
+    args.push('--allow-all-tools', '--allow-all-paths', '--allow-all-urls');
+  }
+
+  if (params.tempConfigPath) {
+    args.push('--additional-mcp-config', `@${params.tempConfigPath}`);
+  }
+
+  return args;
+}
+
+function summarizeReason(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 400) return clean;
+  return `${clean.slice(0, 397)}...`;
+}
+
 export async function runCopilotCliTurn(params: {
   model: string;
   systemPrompt: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   mcpDefinitions: McpServerDefinition[];
-  approvalMode: 'ask' | 'auto';
+  allowAll: boolean;
+  bufferText?: boolean;
   signal?: AbortSignal;
   emit: (event: ChatStreamEvent) => void;
-}): Promise<{ content: string; toolCalls: ToolCallTrace[] }> {
+}): Promise<CopilotCliTurnResult> {
   const cfg = getCopilotConfig();
   if (!cfg.enabled) {
     throw new Error('GitHub Copilot CLI .env içinde COPILOT_ENABLED=false ile kapatılmış.');
@@ -203,6 +269,7 @@ export async function runCopilotCliTurn(params: {
     );
   }
 
+  const bufferText = params.bufferText ?? !params.allowAll;
   const recentTranscript = params.history
     .slice(-8)
     .map((m) => `${m.role === 'user' ? 'Kullanıcı' : 'Asistan'}: ${m.content}`)
@@ -234,28 +301,17 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
     );
   }
 
-  const args: string[] = [
-    '-p',
-    combinedPrompt,
-    '--model',
-    params.model,
-    '--output-format',
-    'json',
-    '--silent',
-    '--disable-builtin-mcps',
-  ];
-
-  if (params.approvalMode === 'auto' || hasMcps) {
-    args.push('--allow-all-tools');
-  }
-  if (hasMcps) {
-    args.push('--additional-mcp-config', `@${tempConfigPath}`);
-  }
+  const args = buildCopilotCliArgs({
+    prompt: combinedPrompt,
+    model: params.model,
+    allowAll: params.allowAll,
+    tempConfigPath: hasMcps ? tempConfigPath : undefined,
+  });
 
   const timeoutMs = getAgentRuntimeConfig().litellmTimeoutMs;
   const startedAt = Date.now();
   console.log(
-    `[copilot-cli] ${cliPath} --model ${params.model} | allowedMcps=[${params.mcpDefinitions.map((d) => d.id).join(',')}]`,
+    `[copilot-cli] ${cliPath} --model ${params.model} | allowAll=${params.allowAll} | allowedMcps=[${params.mcpDefinitions.map((d) => d.id).join(',')}]`,
   );
 
   const toolCalls: ToolCallTrace[] = [];
@@ -263,6 +319,7 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
   let streamedContent = '';
   let finalMessageContent = '';
   let lastError: string | null = null;
+  let capturedStderr = '';
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -282,6 +339,7 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
         settled = true;
         clearTimeout(timer);
         params.signal?.removeEventListener('abort', onAbort);
+        capturedStderr = stderrText;
         if (err) reject(err);
         else resolve();
       };
@@ -310,7 +368,9 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
         switch (parsed.kind) {
           case 'text_delta':
             streamedContent += parsed.delta;
-            params.emit({ type: 'text_delta', delta: parsed.delta });
+            if (!bufferText) {
+              params.emit({ type: 'text_delta', delta: parsed.delta });
+            }
             break;
           case 'final_message':
             finalMessageContent = parsed.content;
@@ -389,6 +449,23 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
             handleLine(rem);
           }
         }
+
+        const assistantText = streamedContent || finalMessageContent;
+        const detectedPermissionDenial =
+          !params.allowAll &&
+          (isCopilotPermissionDenied(lastError) ||
+            isCopilotPermissionDenied(stderrText) ||
+            isCopilotPermissionDenied(assistantText) ||
+            toolCalls.some(
+              (t) =>
+                isCopilotPermissionDenied(t.error) || isCopilotPermissionDenied(t.result),
+            ));
+
+        if (detectedPermissionDenial) {
+          finish();
+          return;
+        }
+
         if (code !== 0) {
           const detail = lastError || stderrText.trim() || `Copilot CLI çıkış kodu: ${code}`;
           finish(new Error(`Copilot CLI hatası: ${detail}`));
@@ -407,15 +484,60 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
     }
   }
 
+  const deniedTools: CopilotCliDeniedTool[] = toolCalls
+    .filter((t) => isCopilotPermissionDenied(t.error) || isCopilotPermissionDenied(t.result))
+    .map((t) => ({
+      serverId: t.serverId,
+      toolName: t.toolName,
+      args: t.args,
+      error: t.error ?? t.result,
+    }));
+
+  const combinedText = streamedContent || finalMessageContent;
+  const permissionDenied =
+    !params.allowAll &&
+    (isCopilotPermissionDenied(lastError) ||
+      isCopilotPermissionDenied(capturedStderr) ||
+      isCopilotPermissionDenied(combinedText) ||
+      deniedTools.length > 0);
+
+  if (permissionDenied) {
+    const rawReason =
+      (isCopilotPermissionDenied(lastError) ? lastError : null) ||
+      deniedTools[0]?.error ||
+      (isCopilotPermissionDenied(capturedStderr) ? capturedStderr : null) ||
+      (isCopilotPermissionDenied(combinedText) ? combinedText : null) ||
+      'Copilot CLI araç, dizin veya URL erişimi için onay istiyor.';
+
+    console.log(
+      `[copilot-cli] İzin reddi yakalandı (${Date.now() - startedAt}ms) | deniedTools=${deniedTools.length}`,
+    );
+
+    return {
+      content: '',
+      toolCalls,
+      permissionDenied: true,
+      permissionDeniedReason: summarizeReason(rawReason),
+      deniedTools,
+    };
+  }
+
   let content = streamedContent;
   if (!content && finalMessageContent) {
     content = finalMessageContent;
     params.emit({ type: 'text_delta', delta: finalMessageContent });
+  } else if (bufferText && content) {
+    params.emit({ type: 'text_delta', delta: content });
   }
 
   console.log(
     `[copilot-cli] Tamamlandı (${Date.now() - startedAt}ms) | chars=${content.length} | toolCalls=${toolCalls.length}`,
   );
 
-  return { content, toolCalls };
+  return {
+    content,
+    toolCalls,
+    permissionDenied: false,
+    deniedTools: [],
+  };
 }
