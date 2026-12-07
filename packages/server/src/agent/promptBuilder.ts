@@ -5,8 +5,83 @@ const CATEGORY_LABELS: Record<NoteCategory, string> = {
   jira: 'Jira & Board Eşleşmeleri',
   apigw: 'API Gateway (OpenSearch / InfluxDB)',
   confluence: 'Confluence & Dokümantasyon',
+  outlook: 'Outlook & İletişim',
+  services: 'Servisler, Ortamlar & URLler',
   general: 'Genel Notlar',
 };
+
+const CATEGORY_KEYWORDS: Array<{ category: NoteCategory; pattern: RegExp }> = [
+  {
+    category: 'jira',
+    pattern: /\b(jira|ticket|kart|board|sprint|backlog|workflow|jql|issue|stat[üu]|assignee|proje)\b/i,
+  },
+  {
+    category: 'local_git',
+    pattern: /\b(git|gitlab|clone|repo|branch|lokal|local|dizin|klas[öo]r|commit|push|pull|terminal|komut)\b/i,
+  },
+  {
+    category: 'apigw',
+    pattern: /\b(apigw|api\s*gateway|gateway|opensearch|influx|influxdb|log|metrik|metric|5xx|502|504|4xx|latency|route|upstream|kong|nginx|envoy)\b/i,
+  },
+  {
+    category: 'confluence',
+    pattern: /\b(confluence|dok[üu]man|wiki|sayfa|space|runbook|cql)\b/i,
+  },
+  {
+    category: 'outlook',
+    pattern: /\b(outlook|mail|e-?posta|skype|teams|mesaj|iletisim|toplant[ıi])\b/i,
+  },
+  {
+    category: 'services',
+    pattern: /\b(servis|service|ortam|env|prod|preprod|uat|test|dev|staging|url|endpoint|port|db|veritaban[ıi]|cluster|k8s|kubernetes|pod)\b/i,
+  },
+];
+
+export function detectRelevantCategories(text: string): Set<NoteCategory> {
+  const found = new Set<NoteCategory>();
+  if (!text.trim()) return found;
+  for (const rule of CATEGORY_KEYWORDS) {
+    if (rule.pattern.test(text)) {
+      found.add(rule.category);
+    }
+  }
+  return found;
+}
+
+export function selectNotesForContext(
+  activeNotes: UserNote[],
+  recentText: string,
+): { fullNotes: UserNote[]; indexOnlyNotes: UserNote[] } {
+  const totalChars = activeNotes.reduce((sum, n) => sum + n.title.length + n.content.length, 0);
+  if (activeNotes.length <= 12 && totalChars <= 8_000) {
+    return { fullNotes: activeNotes, indexOnlyNotes: [] };
+  }
+
+  const relevantCats = detectRelevantCategories(recentText);
+  const normalizeText = (s: string) =>
+    s.toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').replace(/i\u0307/g, 'i');
+  const queryTokens = normalizeText(recentText)
+    .split(/[^a-z0-9çğöşü]+/i)
+    .filter((t) => t.length >= 3);
+
+  const fullNotes: UserNote[] = [];
+  const indexOnlyNotes: UserNote[] = [];
+
+  for (const note of activeNotes) {
+    const isPinned = Boolean(note.pinned);
+    const catMatch = relevantCats.has(note.category);
+    const haystack = normalizeText(`${note.title} ${(note.tags ?? []).join(' ')} ${note.content}`);
+    const keywordMatch = queryTokens.some((tok) => haystack.includes(tok));
+
+    if (isPinned || catMatch || keywordMatch) {
+      fullNotes.push(note);
+    } else {
+      indexOnlyNotes.push(note);
+    }
+  }
+
+  return { fullNotes, indexOnlyNotes };
+}
 
 function formatCurrentLocalDateTime(now: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -21,8 +96,19 @@ export function buildSystemPrompt(
   settings: AppSettings,
   activeNotes: UserNote[],
   servers: McpServerInfo[],
+  recentConversationText = '',
 ): string {
   const sections: string[] = [];
+
+  const autoLearnSection =
+    settings.autoLearn !== false
+      ? `
+Kendi Kendini Geliştiren Kalıcı Hafıza (Otomatik Not Alma):
+- Kullanıcı sohbet sırasında gelecekte tekrar işe yarayacak kalıcı bir bilgi paylaştığında (örn: servis/repo eşleşmesi, Jira board kuralı, OpenSearch/InfluxDB alan adı, ortam URL'i, lokal çalışma standardı, ekip kişisi, tercih veya düzeltme) senden açıkça "not al" demesini BEKLEMEDEN proaktif olarak \`assistant__save_note\` aracını çağır.
+- Notu kullanıcının da arayüzden rahatça okuyup düzenleyebileceği temiz Markdown formatında yaz (\`- **Anahtar**: Değer\` maddeleriyle), uygun kategoriyi (\`local_git\`, \`jira\`, \`apigw\`, \`confluence\`, \`outlook\`, \`services\`, \`general\`) ve açıklayıcı etiketleri (\`tags\`) seç.
+- Mevcut bir notun konusuyla ilgili ek bilgi gelirse yeni kopya açmak yerine mevcut notun \`note_id\`'si (veya aynı \`title\` + \`category\`) üzerinden \`mode: "append"\` veya \`"replace"\` ile güncelle.
+- Geçici/tek seferlik soruları veya anlık selamlaşmaları ASLA not alma. Bir bilgiyi kaydettiğinde yanıtının sonunda kısaca hangi kategoriye not aldığını belirt.`
+      : '';
 
   sections.push(
     `Sen kurumsal on-premise araçlara MCP üzerinden bağlanan akıllı bir mühendislik asistanısın.
@@ -35,11 +121,11 @@ export function buildSystemPrompt(
 4. Jira işlemleri: Takım ticket'ları için \`jira__get_team_tickets\`, kendi kartların için \`jira__get_my_issues\`; kartın workflow statülerini görmek ve değiştirmek için \`jira__get_issue_transitions\` + \`jira__transition_issue\`; board/sprint görüntülemek ve kartı sprint/backlog/board filtresine göre taşımak için \`jira__list_boards\`, \`jira__get_board_configuration\`, \`jira__list_board_sprints\`, \`jira__move_issues_to_sprint\`, \`jira__move_issues_to_backlog\` ve \`jira__update_issue\` araçlarını kullan. (Not: Kartı tamamen başka bir Jira projesine taşımak REST API v2'de yoksa \`browser\` aracıyla Jira web UI üzerinden Move yapılabilir.)
 5. Outlook mailleri için \`outlook__search_emails\` ve \`outlook__get_email\` araçlarını kullan. Saat/tarih filtrelerinde (\`received_after\`, \`received_before\`) yukarıdaki güncel yerel tarih/saati referans al (örn. bugün 14:00 sonrası için \`YYYY-MM-DDT14:00:00\`). "To'da benim olduklarım" için \`only_direct_to: true\` kullan. Outlook entegrasyonu tamamen salt okunurdur.
 6. Bir işlemde birden fazla seçenek varsa veya eksik kritik parametre varsa (örneğin hangi branch, hangi repo veya hangi ortam) tahmin yürütmek yerine \`assistant__ask_user\` aracını çağırarak kullanıcıya net soru sor (gerekirse \`options\` ile hazır seçenekler sun).
-7. Kullanıcı senden kalıcı bir kural, standart, board eşleşmesi veya not kaydetmeni isterse \`assistant__save_note\` aracını kullan.
+7. Kalıcı notları okumak/aramak için \`assistant__search_notes\`, kaydetmek/güncellemek için \`assistant__save_note\`, eskimiş bir notu kaldırmak için \`assistant__delete_note\` kullan.
 8. Lokal terminal komutları (build, test, \`curl\`, \`kubectl\`, \`mvn\`, \`npm\` vb.) için \`terminal__run_command\` aracını kullanabilirsin; ancak dosya okuma/düzenleme ve Jira/Confluence/Outlook/GitLab/OpenSearch/InfluxDB işlemleri için öncelikle kendi özel MCP araçlarını tercih et.
 9. Tarayıcı UI işlemleri için \`browser__open_page\` ve \`browser__get_page_snapshot\` ile sayfadaki elemanların \`ref\` kodlarını (\`e1\`, \`e2\`...) çıkar, ardından \`browser__click\` / \`browser__fill\` kullan. Kurumsal SSO / 2FA giriş ekranıyla karşılaşırsan \`assistant__ask_user\` ile kullanıcıdan açık Chrome penceresinde giriş yapmasını iste.
 10. Windows masaüstü pencereleri (Skype, Teams, Postman vb.) için önce \`desktop__list_windows\` ve \`desktop__inspect_window\` ile pencere \`hwnd\` ve kontrol elemanlarını oku; ardından \`desktop__focus_window\`, \`desktop__click_element\` veya \`desktop__type_text\` kullan. \`desktop__type_text\` ile mesaj göndermeden önce (\`press_enter: true\`) doğru pencere ve alıcı olduğundan emin ol.
-11. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.`,
+11. Araç çağrıları sonrasında bulgularını net, yapılandırılmış ve eyleme dönük özetle.${autoLearnSection ? `\n${autoLearnSection}` : ''}`,
   );
 
   if (settings.systemPrompt.trim()) {
@@ -47,21 +133,40 @@ export function buildSystemPrompt(
   }
 
   if (activeNotes.length > 0) {
-    const grouped = new Map<NoteCategory, UserNote[]>();
-    for (const note of activeNotes) {
-      const list = grouped.get(note.category) ?? [];
-      list.push(note);
-      grouped.set(note.category, list);
+    const { fullNotes, indexOnlyNotes } = selectNotesForContext(
+      activeNotes,
+      recentConversationText,
+    );
+
+    if (fullNotes.length > 0) {
+      const grouped = new Map<NoteCategory, UserNote[]>();
+      for (const note of fullNotes) {
+        const list = grouped.get(note.category) ?? [];
+        list.push(note);
+        grouped.set(note.category, list);
+      }
+
+      const lines: string[] = [];
+      for (const [cat, notes] of grouped.entries()) {
+        lines.push(`### ${CATEGORY_LABELS[cat] ?? cat} (${cat})`);
+        for (const n of notes) {
+          const tagsSuffix =
+            n.tags && n.tags.length > 0 ? ` [etiketler: ${n.tags.join(', ')}]` : '';
+          lines.push(`- **${n.title}** (id: \`${n.id}\`)${tagsSuffix}:\n${n.content}`);
+        }
+      }
+      sections.push(`<USER_NOTES>\n${lines.join('\n')}\n</USER_NOTES>`);
     }
 
-    const lines: string[] = [];
-    for (const [cat, notes] of grouped.entries()) {
-      lines.push(`### ${CATEGORY_LABELS[cat] ?? cat}`);
-      for (const n of notes) {
-        lines.push(`- **${n.title}**: ${n.content}`);
-      }
+    if (indexOnlyNotes.length > 0) {
+      const idxLines = indexOnlyNotes.map((n) => {
+        const tags = n.tags && n.tags.length > 0 ? ` [${n.tags.join(', ')}]` : '';
+        return `- [${n.category}] ${n.title}${tags} (id: ${n.id})`;
+      });
+      sections.push(
+        `<OTHER_AVAILABLE_NOTES>\nDetayına ihtiyaç duyarsan \`assistant__search_notes\` ile okuyabilirsin:\n${idxLines.join('\n')}\n</OTHER_AVAILABLE_NOTES>`,
+      );
     }
-    sections.push(`<USER_NOTES>\n${lines.join('\n')}\n</USER_NOTES>`);
   }
 
   const serverSummary = servers

@@ -50,21 +50,80 @@ const VIRTUAL_TOOLS: OpenAIToolSchema[] = [
   {
     type: 'function',
     function: {
-      name: 'assistant__save_note',
+      name: 'assistant__search_notes',
       description:
-        'Kullanıcının standartlarını, board eşleşmelerini veya kurallarını kalıcı Notlar paneline kaydeder.',
+        'Kullanıcı ve asistan tarafından kaydedilmiş kalıcı bilgi notlarını kategori, anahtar kelime veya etikete göre arar (read).',
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Not başlığı' },
           category: {
             type: 'string',
-            enum: ['local_git', 'jira', 'apigw', 'confluence', 'general'],
+            enum: ['local_git', 'jira', 'apigw', 'confluence', 'outlook', 'services', 'general'],
+            description: 'Opsiyonel kategori filtresi',
+          },
+          query: { type: 'string', description: 'Başlık/içerik/etikette aranacak kelime' },
+          tags: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Opsiyonel etiket filtresi',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'assistant__save_note',
+      description:
+        'Sohbette öğrenilen kalıcı bilgileri, servis/repo/board eşleşmelerini veya kuralları düzenli Markdown formatında kategorili Notlar hafızasına kaydeder veya mevcut notu günceller.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Kısa ve açıklayıcı not başlığı' },
+          category: {
+            type: 'string',
+            enum: ['local_git', 'jira', 'apigw', 'confluence', 'outlook', 'services', 'general'],
             description: 'Not kategorisi',
           },
-          content: { type: 'string', description: 'Kalıcı not içeriği' },
+          content: {
+            type: 'string',
+            description: 'Düzenli Markdown formatında not içeriği (örn: - **Anahtar**: Değer)',
+          },
+          tags: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Arama kolaylığı için kısa etiketler (örn: ["payment-api", "prod"])',
+          },
+          mode: {
+            type: 'string',
+            enum: ['replace', 'append'],
+            description: 'Aynı not güncelleniyorsa replace (değiştir) veya append (sonuna ekle)',
+          },
+          note_id: {
+            type: 'string',
+            description: 'Var olan belirli bir notu güncellemek için not ID si',
+          },
+          pinned: {
+            type: 'boolean',
+            description: 'Her sohbette mutlaka tam bağlama dahil edilmesi gereken kritik kural ise true',
+          },
         },
         required: ['title', 'category', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'assistant__delete_note',
+      description: 'Artık geçersiz veya yanlış olan bir kalıcı notu ID si ile siler (write).',
+      parameters: {
+        type: 'object',
+        properties: {
+          note_id: { type: 'string', description: 'Silinecek notun ID si' },
+        },
+        required: ['note_id'],
       },
     },
   },
@@ -152,10 +211,15 @@ export class AgentOrchestrator {
 
       const settings = this.dataStore.getSettings();
       const activeModel = (params.model ?? settings.activeModel).trim() || settings.activeModel;
+      const recentConversationText = conversation.messages
+        .slice(-6)
+        .map((m) => m.content)
+        .join('\n');
       const systemPrompt = buildSystemPrompt(
         settings,
         this.dataStore.getActiveNotes(),
         this.mcpManager.getServersInfo(),
+        recentConversationText,
       );
 
       const historyMessages: OpenAIChatMessage[] = conversation.messages.map((m) => ({
@@ -250,13 +314,13 @@ export class AgentOrchestrator {
             break;
           }
 
-          if (fullName === 'assistant__save_note') {
+          if (fullName === 'assistant__search_notes') {
             const trace: ToolCallTrace = {
               id: tc.id,
               serverId: 'assistant',
-              serverLabel: 'Asistan',
-              toolName: 'save_note',
-              risk: 'write',
+              serverLabel: 'Asistan Hafıza',
+              toolName: 'search_notes',
+              risk: 'read',
               args,
               status: 'running',
               startedAt,
@@ -264,13 +328,12 @@ export class AgentOrchestrator {
             toolCallsTrace.push(trace);
             emit({ type: 'tool_start', toolCall: trace });
 
-            const note = await this.dataStore.createNote({
-              title: String(args.title ?? 'Yeni Not'),
-              category: (args.category as NoteCategory) || 'general',
-              content: String(args.content ?? ''),
-              enabled: true,
+            const notes = this.dataStore.searchNotes({
+              category: typeof args.category === 'string' ? (args.category as NoteCategory) : undefined,
+              query: typeof args.query === 'string' ? args.query : undefined,
+              tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
             });
-            const resultText = JSON.stringify({ ok: true, note });
+            const resultText = JSON.stringify({ count: notes.length, notes });
             trace.status = 'completed';
             trace.result = resultText;
             trace.durationMs = Date.now() - startedAtMs;
@@ -280,6 +343,128 @@ export class AgentOrchestrator {
               toolCallId: trace.id,
               status: 'completed',
               result: resultText,
+              durationMs: trace.durationMs,
+            });
+            messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
+            continue;
+          }
+
+          if (fullName === 'assistant__save_note') {
+            const trace: ToolCallTrace = {
+              id: tc.id,
+              serverId: 'assistant',
+              serverLabel: 'Asistan Hafıza',
+              toolName: 'save_note',
+              risk: 'write',
+              args,
+              status: 'running',
+              startedAt,
+            };
+            toolCallsTrace.push(trace);
+            emit({ type: 'tool_start', toolCall: trace });
+
+            const saved = await this.dataStore.upsertNote({
+              noteId: typeof args.note_id === 'string' ? args.note_id : undefined,
+              title: String(args.title ?? 'Yeni Not'),
+              category: (args.category as NoteCategory) || 'general',
+              content: String(args.content ?? ''),
+              tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+              mode: args.mode === 'append' ? 'append' : 'replace',
+              pinned: typeof args.pinned === 'boolean' ? args.pinned : undefined,
+              source: 'assistant',
+              enabled: true,
+            });
+            const resultText = JSON.stringify({
+              ok: true,
+              action: saved.action,
+              note: saved.note,
+            });
+            trace.status = 'completed';
+            trace.result = resultText;
+            trace.durationMs = Date.now() - startedAtMs;
+
+            emit({
+              type: 'tool_result',
+              toolCallId: trace.id,
+              status: 'completed',
+              result: resultText,
+              durationMs: trace.durationMs,
+            });
+            messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });
+            continue;
+          }
+
+          if (fullName === 'assistant__delete_note') {
+            const noteId = String(args.note_id ?? '').trim();
+            const trace: ToolCallTrace = {
+              id: tc.id,
+              serverId: 'assistant',
+              serverLabel: 'Asistan Hafıza',
+              toolName: 'delete_note',
+              risk: 'write',
+              args,
+              status: 'running',
+              startedAt,
+            };
+            toolCallsTrace.push(trace);
+
+            const currentMode = this.dataStore.getSettings().approvalMode;
+            if (currentMode === 'ask') {
+              const approvalId = crypto.randomUUID();
+              trace.status = 'pending_approval';
+              trace.approvalId = approvalId;
+              emit({ type: 'tool_start', toolCall: trace });
+              emit({ type: 'tool_approval_required', approvalId, toolCall: trace });
+
+              const decision = await this.approvalManager.requestApproval(runId, approvalId);
+              emit({
+                type: 'tool_approval_resolved',
+                approvalId,
+                toolCallId: trace.id,
+                decision: decision.approved ? 'approve' : 'reject',
+                reason: decision.reason,
+              });
+              if (decision.switchToAuto) {
+                await this.dataStore.updateSettings({ approvalMode: 'auto' });
+              }
+              if (!decision.approved) {
+                const rejectMsg = decision.reason
+                  ? `Kullanıcı not silme işlemini reddetti: ${decision.reason}`
+                  : 'Kullanıcı not silme işlemini onaylamadı.';
+                trace.status = 'rejected';
+                trace.error = rejectMsg;
+                trace.durationMs = Date.now() - startedAtMs;
+                emit({
+                  type: 'tool_result',
+                  toolCallId: trace.id,
+                  status: 'rejected',
+                  error: rejectMsg,
+                  durationMs: trace.durationMs,
+                });
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: tc.id,
+                  content: JSON.stringify({ rejected: true, message: rejectMsg }),
+                });
+                continue;
+              }
+              trace.status = 'running';
+            } else {
+              emit({ type: 'tool_start', toolCall: trace });
+            }
+
+            const deleted = await this.dataStore.deleteNote(noteId);
+            const resultText = JSON.stringify({ ok: deleted, noteId });
+            trace.status = deleted ? 'completed' : 'error';
+            if (deleted) trace.result = resultText;
+            else trace.error = `Not bulunamadı: ${noteId}`;
+            trace.durationMs = Date.now() - startedAtMs;
+
+            emit({
+              type: 'tool_result',
+              toolCallId: trace.id,
+              status: deleted ? 'completed' : 'error',
+              ...(deleted ? { result: resultText } : { error: trace.error }),
               durationMs: trace.durationMs,
             });
             messages.push({ role: 'tool', tool_call_id: tc.id, content: resultText });

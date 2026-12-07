@@ -1,6 +1,13 @@
 export type ApprovalMode = 'ask' | 'auto';
 export type ToolRisk = 'read' | 'write';
-export type NoteCategory = 'local_git' | 'jira' | 'apigw' | 'confluence' | 'general';
+export type NoteCategory =
+  | 'local_git'
+  | 'jira'
+  | 'apigw'
+  | 'confluence'
+  | 'outlook'
+  | 'services'
+  | 'general';
 
 export interface UserNote {
   id: string;
@@ -8,6 +15,9 @@ export interface UserNote {
   category: NoteCategory;
   content: string;
   enabled: boolean;
+  tags?: string[];
+  source?: 'user' | 'assistant';
+  pinned?: boolean;
   updatedAt: string;
 }
 
@@ -15,6 +25,7 @@ export interface AppSettings {
   systemPrompt: string;
   approvalMode: ApprovalMode;
   activeModel: string;
+  autoLearn?: boolean;
 }
 
 export type ToolCallStatus =

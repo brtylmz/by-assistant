@@ -359,11 +359,17 @@ export function App() {
           const updated = await updateSettings({ resetSystemPrompt: true });
           setSettings(updated);
         }}
+        onToggleAutoLearn={async (autoLearn) => {
+          const updated = await updateSettings({ autoLearn });
+          setSettings(updated);
+        }}
         onCreateNote={async (input: {
           title: string;
           category: NoteCategory;
           content: string;
           enabled: boolean;
+          tags?: string[];
+          pinned?: boolean;
         }) => {
           await createNote(input);
           setNotes(await getNotes());

@@ -92,6 +92,9 @@ export async function createNote(input: {
   category: NoteCategory;
   content: string;
   enabled?: boolean;
+  tags?: string[];
+  pinned?: boolean;
+  source?: 'user' | 'assistant';
 }): Promise<UserNote> {
   const res = await fetchJson<{ note: UserNote }>('/api/notes', {
     method: 'POST',

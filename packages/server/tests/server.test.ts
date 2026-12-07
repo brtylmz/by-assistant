@@ -6,6 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { ApprovalManager } from '../src/agent/approvalManager.js';
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
+import {
+  detectRelevantCategories,
+  selectNotesForContext,
+} from '../src/agent/promptBuilder.js';
 import { createApp } from '../src/app.js';
 import { getAgentRuntimeConfig } from '../src/env.js';
 import { McpManager } from '../src/mcp/manager.js';
@@ -351,4 +355,80 @@ test('getAgentRuntimeConfig provides generous defaults and respects env override
     if (prevApp === undefined) delete process.env.APPROVAL_TIMEOUT_MS;
     else process.env.APPROVAL_TIMEOUT_MS = prevApp;
   }
+});
+
+test('DataStore upsertNote deduplicates, appends, searches, and persists self-learned notes', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-memory-'));
+  try {
+    const store = new DataStore(tmpDir, 'gpt-4o');
+    await store.init();
+    assert.equal(store.getSettings().autoLearn, true);
+
+    await store.updateSettings({ autoLearn: false });
+    assert.equal(store.getSettings().autoLearn, false);
+
+    const first = await store.upsertNote({
+      title: 'Payment API Bilgileri',
+      category: 'services',
+      content: '- **Repo**: group/payment-api',
+      tags: ['payment-api', 'prod'],
+      source: 'assistant',
+    });
+    assert.equal(first.action, 'created');
+    assert.equal(first.note.source, 'assistant');
+
+    const second = await store.upsertNote({
+      title: 'payment api bilgileri',
+      category: 'services',
+      content: '- **Owner**: Ödeme Ekibi',
+      tags: ['owner'],
+      mode: 'append',
+    });
+    assert.equal(second.action, 'updated');
+    assert.equal(second.note.id, first.note.id);
+    assert.match(second.note.content, /Repo/);
+    assert.match(second.note.content, /Owner/);
+    assert.deepEqual(second.note.tags, ['payment-api', 'prod', 'owner']);
+
+    const byTag = store.searchNotes({ tags: ['OWNER'] });
+    assert.equal(byTag.length, 1);
+    assert.equal(byTag[0].id, first.note.id);
+
+    const byQuery = store.searchNotes({ category: 'services', query: 'payment' });
+    assert.equal(byQuery.length, 1);
+
+    const reloaded = new DataStore(tmpDir, 'gpt-4o');
+    await reloaded.init();
+    assert.equal(reloaded.getSettings().autoLearn, false);
+    assert.equal(reloaded.searchNotes({ query: 'Ödeme' }).length, 1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('detectRelevantCategories and selectNotesForContext inject matching category notes selectively', () => {
+  const cats = detectRelevantCategories('API Gateway OpenSearch 5xx loglarını incele');
+  assert.ok(cats.has('apigw'));
+  assert.equal(cats.has('outlook'), false);
+
+  const manyNotes = Array.from({ length: 16 }, (_, idx) => ({
+    id: `n-${idx}`,
+    title: idx === 0 ? 'Kritik Kural' : idx === 1 ? 'APIGW Index Alanları' : `Genel Not ${idx}`,
+    category: (idx === 1 ? 'apigw' : idx === 2 ? 'jira' : 'outlook') as
+      | 'apigw'
+      | 'jira'
+      | 'outlook',
+    content: idx === 1 ? '- status.keyword alanı' : `Detay içerik ${idx}`,
+    enabled: true,
+    pinned: idx === 0,
+    tags: idx === 1 ? ['opensearch'] : [],
+    updatedAt: new Date().toISOString(),
+  }));
+
+  const selected = selectNotesForContext(manyNotes, 'OpenSearch gateway 5xx');
+  const fullIds = new Set(selected.fullNotes.map((n) => n.id));
+  assert.ok(fullIds.has('n-0'), 'pinned note must always be in fullNotes');
+  assert.ok(fullIds.has('n-1'), 'apigw category note must be in fullNotes');
+  assert.equal(fullIds.has('n-2'), false, 'unrelated jira note should be indexed only');
+  assert.ok(selected.indexOnlyNotes.some((n) => n.id === 'n-2'));
 });

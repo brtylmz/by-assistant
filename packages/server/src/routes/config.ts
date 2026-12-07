@@ -7,6 +7,7 @@ const UpdateSettingsSchema = z.object({
   systemPrompt: z.string().optional(),
   approvalMode: z.enum(['ask', 'auto']).optional(),
   activeModel: z.string().optional(),
+  autoLearn: z.boolean().optional(),
   resetSystemPrompt: z.boolean().optional(),
 });
 
@@ -15,6 +16,8 @@ const NoteCategorySchema = z.enum([
   'jira',
   'apigw',
   'confluence',
+  'outlook',
+  'services',
   'general',
 ]);
 
@@ -23,6 +26,9 @@ const CreateNoteSchema = z.object({
   category: NoteCategorySchema,
   content: z.string().min(1),
   enabled: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
+  pinned: z.boolean().optional(),
+  source: z.enum(['user', 'assistant']).optional(),
 });
 
 const UpdateNoteSchema = z.object({
@@ -30,6 +36,9 @@ const UpdateNoteSchema = z.object({
   category: NoteCategorySchema.optional(),
   content: z.string().min(1).optional(),
   enabled: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
+  pinned: z.boolean().optional(),
+  source: z.enum(['user', 'assistant']).optional(),
 });
 
 export function createConfigRouter(dataStore: DataStore): Router {

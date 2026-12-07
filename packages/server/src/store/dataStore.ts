@@ -62,6 +62,28 @@ interface PersistedConversations {
   conversations: Conversation[];
 }
 
+function normalizeForMatch(input: string): string {
+  return input
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ı/g, 'i')
+    .replace(/i\u0307/g, 'i');
+}
+
+function normalizeTags(raw?: string[]): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = String(item ?? '').trim().replace(/^#+/, '');
+    if (!clean) continue;
+    const key = normalizeForMatch(clean);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
 export class DataStore {
   private readonly dataDir: string;
   private readonly configPath: string;
@@ -80,6 +102,7 @@ export class DataStore {
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         approvalMode: 'ask',
         activeModel: defaultModel,
+        autoLearn: true,
       },
       disabledMcpServers: [],
       notes: createStarterNotes(nowIso),
@@ -102,10 +125,18 @@ export class DataStore {
             this.config.activeModelCustomized && parsed.settings.activeModel
               ? parsed.settings.activeModel
               : this.config.settings.activeModel,
+          autoLearn: parsed.settings.autoLearn !== false,
         };
       }
       if (Array.isArray(parsed.notes)) {
-        this.config.notes = parsed.notes;
+        this.config.notes = parsed.notes.map((n) => ({
+          ...n,
+          tags: Array.isArray(n.tags)
+            ? n.tags.map((t) => String(t).trim()).filter(Boolean)
+            : [],
+          source: n.source === 'assistant' ? 'assistant' : 'user',
+          pinned: Boolean(n.pinned),
+        }));
       }
       if (Array.isArray(parsed.disabledMcpServers)) {
         this.config.disabledMcpServers = parsed.disabledMcpServers.filter(
@@ -159,6 +190,10 @@ export class DataStore {
         typeof patch.activeModel === 'string' && patch.activeModel.trim()
           ? patch.activeModel.trim()
           : this.config.settings.activeModel,
+      autoLearn:
+        typeof patch.autoLearn === 'boolean'
+          ? patch.autoLearn
+          : this.config.settings.autoLearn !== false,
     };
     await this.atomicWrite(this.configPath, this.config);
     return this.getSettings();
@@ -199,13 +234,20 @@ export class DataStore {
     category: NoteCategory;
     content: string;
     enabled?: boolean;
+    tags?: string[];
+    source?: 'user' | 'assistant';
+    pinned?: boolean;
   }): Promise<UserNote> {
+    const cleanTags = normalizeTags(input.tags);
     const note: UserNote = {
       id: crypto.randomUUID(),
       title: input.title.trim(),
       category: input.category,
       content: input.content.trim(),
       enabled: input.enabled ?? true,
+      tags: cleanTags,
+      source: input.source ?? 'user',
+      pinned: Boolean(input.pinned),
       updatedAt: new Date().toISOString(),
     };
     this.config.notes.unshift(note);
@@ -226,11 +268,120 @@ export class DataStore {
       category: patch.category ?? current.category,
       content: typeof patch.content === 'string' ? patch.content.trim() : current.content,
       enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+      tags: patch.tags !== undefined ? normalizeTags(patch.tags) : current.tags,
+      source: patch.source ?? current.source,
+      pinned: typeof patch.pinned === 'boolean' ? patch.pinned : current.pinned,
       updatedAt: new Date().toISOString(),
     };
     this.config.notes[idx] = updated;
     await this.atomicWrite(this.configPath, this.config);
     return updated;
+  }
+
+  async upsertNote(input: {
+    noteId?: string;
+    title: string;
+    category: NoteCategory;
+    content: string;
+    tags?: string[];
+    source?: 'user' | 'assistant';
+    pinned?: boolean;
+    enabled?: boolean;
+    mode?: 'replace' | 'append';
+  }): Promise<{ note: UserNote; action: 'created' | 'updated' }> {
+    const cleanTitle = input.title.trim();
+    const cleanContent = input.content.trim();
+    const mode = input.mode ?? 'replace';
+
+    let existing: UserNote | undefined;
+    if (input.noteId?.trim()) {
+      existing = this.config.notes.find((n) => n.id === input.noteId!.trim());
+    }
+    if (!existing && cleanTitle) {
+      const targetTitle = normalizeForMatch(cleanTitle);
+      existing = this.config.notes.find(
+        (n) =>
+          n.category === input.category &&
+          normalizeForMatch(n.title.trim()) === targetTitle,
+      );
+    }
+
+    if (existing) {
+      const mergedTags = normalizeTags([...(existing.tags ?? []), ...(input.tags ?? [])]);
+      const nextContent =
+        mode === 'append' && existing.content
+          ? existing.content.includes(cleanContent)
+            ? existing.content
+            : `${existing.content}\n${cleanContent}`
+          : cleanContent;
+
+      const updated = await this.updateNote(existing.id, {
+        title: cleanTitle || existing.title,
+        category: input.category,
+        content: nextContent,
+        tags: mergedTags,
+        enabled: input.enabled ?? true,
+        pinned: typeof input.pinned === 'boolean' ? input.pinned : existing.pinned,
+        source: existing.source ?? input.source ?? 'assistant',
+      });
+      return { note: updated!, action: 'updated' };
+    }
+
+    const created = await this.createNote({
+      title: cleanTitle,
+      category: input.category,
+      content: cleanContent,
+      tags: input.tags,
+      source: input.source ?? 'assistant',
+      pinned: input.pinned ?? false,
+      enabled: input.enabled ?? true,
+    });
+    return { note: created, action: 'created' };
+  }
+
+  searchNotes(params: {
+    category?: NoteCategory;
+    query?: string;
+    tags?: string[];
+    includeDisabled?: boolean;
+  }): UserNote[] {
+    const queryTokens = normalizeForMatch(params.query ?? '')
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+    const filterTags = normalizeTags(params.tags).map((t) => normalizeForMatch(t));
+
+    const candidates = this.config.notes.filter((n) => {
+      if (!params.includeDisabled && !n.enabled) return false;
+      if (params.category && n.category !== params.category) return false;
+      if (filterTags.length > 0) {
+        const noteTags = (n.tags ?? []).map((t) => normalizeForMatch(t));
+        if (!filterTags.some((ft) => noteTags.includes(ft))) return false;
+      }
+      return true;
+    });
+
+    if (queryTokens.length === 0) {
+      return candidates;
+    }
+
+    const scored = candidates
+      .map((n) => {
+        const titleLow = normalizeForMatch(n.title);
+        const contentLow = normalizeForMatch(n.content);
+        const tagsLow = normalizeForMatch((n.tags ?? []).join(' '));
+        let score = 0;
+        for (const tok of queryTokens) {
+          if (titleLow.includes(tok)) score += 3;
+          if (tagsLow.includes(tok)) score += 3;
+          if (contentLow.includes(tok)) score += 1;
+        }
+        return { note: n, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || b.note.updatedAt.localeCompare(a.note.updatedAt));
+
+    return scored.map((item) => item.note);
   }
 
   async deleteNote(id: string): Promise<boolean> {
