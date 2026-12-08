@@ -176,7 +176,7 @@ function splitMcpToolName(rawName: string): { serverId: string; toolName: string
   if (rawName.includes('-')) {
     const idx = rawName.indexOf('-');
     const maybeServer = rawName.slice(0, idx);
-    if (['filesystem', 'terminal', 'browser', 'desktop', 'jira', 'confluence', 'gitlab', 'opensearch', 'influxdb', 'outlook'].includes(maybeServer)) {
+    if (['filesystem', 'terminal', 'browser', 'desktop', 'jira', 'confluence', 'gitlab', 'concourse', 'opensearch', 'influxdb', 'outlook'].includes(maybeServer)) {
       return { serverId: maybeServer, toolName: rawName.slice(idx + 1) };
     }
   }

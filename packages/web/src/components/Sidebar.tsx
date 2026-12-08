@@ -1,9 +1,11 @@
 import type { ConversationSummary, McpServerInfo } from '@by-assistant/shared';
 import {
   Bot,
+  Loader2,
   MessageSquare,
   Plus,
   Server,
+  ShieldAlert,
   StickyNote,
   Trash2,
 } from 'lucide-react';
@@ -11,6 +13,8 @@ import {
 interface SidebarProps {
   conversations: ConversationSummary[];
   activeConversationId: string | null;
+  runningConversationIds?: Set<string>;
+  approvalPendingConversationIds?: Set<string>;
   activeNotesCount: number;
   servers: McpServerInfo[];
   onSelectConversation: (id: string) => void;
@@ -34,6 +38,8 @@ function formatRelativeTime(iso: string): string {
 export function Sidebar({
   conversations,
   activeConversationId,
+  runningConversationIds,
+  approvalPendingConversationIds,
   activeNotesCount,
   servers,
   onSelectConversation,
@@ -84,6 +90,8 @@ export function Sidebar({
           <ul className="space-y-1">
             {conversations.map((conv) => {
               const isActive = conv.id === activeConversationId;
+              const isRunning = runningConversationIds?.has(conv.id) ?? false;
+              const needsApproval = approvalPendingConversationIds?.has(conv.id) ?? false;
               return (
                 <li key={conv.id} className="group relative">
                   <button
@@ -95,9 +103,25 @@ export function Sidebar({
                         : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
                     }`}
                   >
-                    <MessageSquare className="h-4 w-4 shrink-0 text-slate-500" />
+                    {isRunning ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-cyan-400" />
+                    ) : (
+                      <MessageSquare className="h-4 w-4 shrink-0 text-slate-500" />
+                    )}
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{conv.title}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium">{conv.title}</span>
+                        {needsApproval ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            <ShieldAlert className="h-2.5 w-2.5" />
+                            Onay
+                          </span>
+                        ) : isRunning ? (
+                          <span className="shrink-0 rounded-full bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                            Çalışıyor
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-[11px] text-slate-500">
                         {conv.messageCount} mesaj · {formatRelativeTime(conv.updatedAt)}
                       </div>

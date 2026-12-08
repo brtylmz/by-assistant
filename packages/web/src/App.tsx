@@ -7,10 +7,9 @@ import type {
   McpServerInfo,
   ModelOption,
   NoteCategory,
-  ToolCallTrace,
   UserNote,
 } from '@by-assistant/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cancelChatRun,
   createConversation,
@@ -32,6 +31,16 @@ import {
   updateNote,
   updateSettings,
 } from './api.js';
+import {
+  applyStreamEvent,
+  clearConversationError,
+  createInitialMultiChatState,
+  finishConversationRun,
+  removeConversationState,
+  setConversationMessages,
+  startConversationRun,
+  type MultiChatState,
+} from './chatState.js';
 import { ChatView } from './components/ChatView.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { McpStatusModal } from './components/McpStatusModal.js';
@@ -41,7 +50,7 @@ import { Sidebar } from './components/Sidebar.js';
 export function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatState, setChatState] = useState<MultiChatState>(createInitialMultiChatState);
 
   const [settings, setSettings] = useState<AppSettings>({
     systemPrompt: '',
@@ -54,239 +63,216 @@ export function App() {
   const [activeProvider, setActiveProvider] = useState<LlmProvider>('litellm');
   const [notes, setNotes] = useState<UserNote[]>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
-
-  const [streamingMessage, setStreamingMessage] = useState<ChatMessage | null>(null);
-  const [pendingApproval, setPendingApproval] = useState<{
-    approvalId: string;
-    toolCall: ToolCallTrace;
-  } | null>(null);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [globalError, setGlobalError] = useState<string | null>(null);
 
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
 
-  const abortRef = useRef<AbortController | null>(null);
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const selectRequestSeqRef = useRef<Map<string, number>>(new Map());
 
-  const refreshAll = useCallback(async () => {
-    const [convs, cfg, modelInfo, notesList, mcpInfo] = await Promise.all([
-      getConversations(),
-      getSettings(),
-      getModels(),
-      getNotes(),
-      getMcpServers(),
-    ]);
-    setConversations(convs);
-    setSettings(cfg.settings);
-    setModelOptions(modelInfo.modelOptions);
-    setLitellmConfigured(modelInfo.configured);
-    setCopilotAvailable(modelInfo.providers.copilot.available);
-    setNotes(notesList);
-    setServers(mcpInfo.servers);
-    setActiveProvider(mcpInfo.activeProvider);
-
-    if (convs.length > 0 && !activeConvId) {
-      const first = await getConversation(convs[0].id);
-      setActiveConvId(first.id);
-      setMessages(first.messages);
+  const loadConversationMessages = useCallback(async (id: string) => {
+    if (abortControllersRef.current.has(id)) {
+      return;
     }
-  }, [activeConvId]);
+    const nextSeq = (selectRequestSeqRef.current.get(id) ?? 0) + 1;
+    selectRequestSeqRef.current.set(id, nextSeq);
+
+    const conv = await getConversation(id);
+    if (selectRequestSeqRef.current.get(id) !== nextSeq) {
+      return;
+    }
+    setChatState((prev) =>
+      setConversationMessages(prev, conv.id, conv.messages, { preserveIfRunning: true }),
+    );
+  }, []);
 
   useEffect(() => {
-    refreshAll().catch((err) => {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    });
-  }, [refreshAll]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const [convs, cfg, modelInfo, notesList, mcpInfo] = await Promise.all([
+          getConversations(),
+          getSettings(),
+          getModels(),
+          getNotes(),
+          getMcpServers(),
+        ]);
+        if (cancelled) return;
+        setConversations(convs);
+        setSettings(cfg.settings);
+        setModelOptions(modelInfo.modelOptions);
+        setLitellmConfigured(modelInfo.configured);
+        setCopilotAvailable(modelInfo.providers.copilot.available);
+        setNotes(notesList);
+        setServers(mcpInfo.servers);
+        setActiveProvider(mcpInfo.activeProvider);
+
+        if (convs.length > 0) {
+          const firstId = convs[0].id;
+          setActiveConvId(firstId);
+          await loadConversationMessages(firstId);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setGlobalError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadConversationMessages]);
 
   const handleSelectConversation = async (id: string) => {
-    setErrorBanner(null);
-    const conv = await getConversation(id);
-    setActiveConvId(conv.id);
-    setMessages(conv.messages);
+    setGlobalError(null);
+    setActiveConvId(id);
+    setChatState((prev) => clearConversationError(prev, id));
+    try {
+      await loadConversationMessages(id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setChatState((prev) => finishConversationRun(prev, id, msg));
+    }
   };
 
   const handleNewConversation = async () => {
-    setErrorBanner(null);
+    setGlobalError(null);
     const conv = await createConversation();
     setActiveConvId(conv.id);
-    setMessages([]);
+    setChatState((prev) => setConversationMessages(prev, conv.id, []));
     setConversations(await getConversations());
   };
 
   const handleDeleteConversation = async (id: string) => {
+    const running = chatState.streamsByConv[id];
+    if (running?.runId) {
+      await cancelChatRun(running.runId).catch(() => {});
+    }
+    abortControllersRef.current.get(id)?.abort();
+    abortControllersRef.current.delete(id);
+
     await deleteConversation(id);
+    setChatState((prev) => removeConversationState(prev, id));
+
     const updated = await getConversations();
     setConversations(updated);
     if (activeConvId === id) {
       if (updated.length > 0) {
-        const next = await getConversation(updated[0].id);
-        setActiveConvId(next.id);
-        setMessages(next.messages);
+        const nextId = updated[0].id;
+        setActiveConvId(nextId);
+        await loadConversationMessages(nextId);
       } else {
         setActiveConvId(null);
-        setMessages([]);
       }
     }
   };
 
   const handleSendMessage = async (text: string) => {
-    setErrorBanner(null);
-    let convId = activeConvId;
-    if (!convId) {
+    setGlobalError(null);
+    let targetConvId = activeConvId;
+    if (!targetConvId) {
       const conv = await createConversation();
-      convId = conv.id;
-      setActiveConvId(convId);
+      targetConvId = conv.id;
+      setActiveConvId(targetConvId);
       setConversations(await getConversations());
     }
 
+    if (abortControllersRef.current.has(targetConvId)) {
+      return;
+    }
+
+    const nonce = Math.random().toString(36).slice(2, 8);
     const optimisticUser: ChatMessage = {
-      id: `local-${Date.now()}`,
+      id: `local-${Date.now()}-${nonce}`,
       role: 'user',
       content: text,
       createdAt: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimisticUser]);
 
     const draftAssistant: ChatMessage = {
-      id: `stream-${Date.now()}`,
+      id: `stream-${Date.now()}-${nonce}`,
       role: 'assistant',
       content: '',
       createdAt: new Date().toISOString(),
       toolCalls: [],
     };
-    setStreamingMessage(draftAssistant);
+
+    setChatState((prev) =>
+      startConversationRun(prev, targetConvId, optimisticUser, draftAssistant),
+    );
 
     const controller = new AbortController();
-    abortRef.current = controller;
+    abortControllersRef.current.set(targetConvId, controller);
     let receivedTerminalEvent = false;
 
     try {
       await streamChat(
-        { conversationId: convId, message: text, model: settings.activeModel },
+        { conversationId: targetConvId, message: text, model: settings.activeModel },
         (event) => {
-          switch (event.type) {
-            case 'run_started':
-              setActiveRunId(event.runId);
-              break;
-            case 'text_delta':
-              setStreamingMessage((prev) =>
-                prev ? { ...prev, content: prev.content + event.delta } : prev,
-              );
-              break;
-            case 'tool_start':
-              setStreamingMessage((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  toolCalls: [...(prev.toolCalls ?? []), event.toolCall],
-                };
-              });
-              break;
-            case 'tool_approval_required':
-              setPendingApproval({
-                approvalId: event.approvalId,
-                toolCall: event.toolCall,
-              });
-              setStreamingMessage((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  toolCalls: (prev.toolCalls ?? []).map((tc) =>
-                    tc.id === event.toolCall.id
-                      ? { ...tc, status: 'pending_approval' }
-                      : tc,
-                  ),
-                };
-              });
-              break;
-            case 'tool_approval_resolved':
-              setPendingApproval(null);
-              setStreamingMessage((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  toolCalls: (prev.toolCalls ?? []).map((tc) =>
-                    tc.id === event.toolCallId
-                      ? {
-                          ...tc,
-                          status: event.decision === 'approve' ? 'running' : 'rejected',
-                        }
-                      : tc,
-                  ),
-                };
-              });
-              break;
-            case 'tool_result':
-              setStreamingMessage((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  toolCalls: (prev.toolCalls ?? []).map((tc) =>
-                    tc.id === event.toolCallId
-                      ? {
-                          ...tc,
-                          status: event.status,
-                          result: event.result,
-                          error: event.error,
-                          durationMs: event.durationMs,
-                        }
-                      : tc,
-                  ),
-                };
-              });
-              break;
-            case 'ask_user':
-              setStreamingMessage((prev) =>
-                prev ? { ...prev, askUser: event.prompt } : prev,
-              );
-              break;
-            case 'done':
-              receivedTerminalEvent = true;
-              setMessages((prev) => [...prev, event.message]);
-              setStreamingMessage(null);
-              setPendingApproval(null);
-              setActiveRunId(null);
-              // Refresh notes & conversations in case assistant__save_note ran or title updated
-              Promise.all([getConversations(), getNotes()]).then(([c, n]) => {
+          setChatState((prev) => applyStreamEvent(prev, targetConvId, event));
+          if (event.type === 'done') {
+            receivedTerminalEvent = true;
+            Promise.all([getConversations(), getNotes()])
+              .then(([c, n]) => {
                 setConversations(c);
                 setNotes(n);
-              });
-              break;
-            case 'error':
-              receivedTerminalEvent = true;
-              setErrorBanner(event.error);
-              setStreamingMessage(null);
-              setPendingApproval(null);
-              setActiveRunId(null);
-              getConversation(convId!).then((c) => setMessages(c.messages)).catch(() => {});
-              break;
+              })
+              .catch(() => {});
+          } else if (event.type === 'error') {
+            receivedTerminalEvent = true;
+            getConversation(targetConvId)
+              .then((c) => {
+                setChatState((prev) =>
+                  setConversationMessages(prev, targetConvId, c.messages, {
+                    preserveIfRunning: true,
+                  }),
+                );
+              })
+              .catch(() => {});
           }
         },
         controller.signal,
       );
+
       if (!receivedTerminalEvent && !controller.signal.aborted) {
-        setErrorBanner(
-          'Sunucu bağlantısı yanıt tamamlanmadan kapandı. Lütfen sunucu terminal loglarını kontrol edin.',
+        setChatState((prev) =>
+          finishConversationRun(
+            prev,
+            targetConvId,
+            'Sunucu bağlantısı yanıt tamamlanmadan kapandı. Lütfen sunucu terminal loglarını kontrol edin.',
+          ),
         );
-        getConversation(convId!).then((c) => setMessages(c.messages)).catch(() => {});
+        getConversation(targetConvId)
+          .then((c) => {
+            setChatState((prev) =>
+              setConversationMessages(prev, targetConvId, c.messages, {
+                preserveIfRunning: true,
+              }),
+            );
+          })
+          .catch(() => {});
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
-        setErrorBanner(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        setChatState((prev) => finishConversationRun(prev, targetConvId, msg));
       }
     } finally {
-      setStreamingMessage(null);
-      setPendingApproval(null);
-      setActiveRunId(null);
-      abortRef.current = null;
+      if (abortControllersRef.current.get(targetConvId) === controller) {
+        abortControllersRef.current.delete(targetConvId);
+      }
+      setChatState((prev) => finishConversationRun(prev, targetConvId));
     }
   };
 
   const handleStopRun = async () => {
-    if (activeRunId) {
-      await cancelChatRun(activeRunId).catch(() => {});
+    if (!activeConvId) return;
+    const activeRun = chatState.streamsByConv[activeConvId];
+    if (activeRun?.runId) {
+      await cancelChatRun(activeRun.runId).catch(() => {});
     }
-    abortRef.current?.abort();
+    abortControllersRef.current.get(activeConvId)?.abort();
   };
 
   const handleApprovalDecision = async (
@@ -295,8 +281,11 @@ export function App() {
     reason?: string,
     switchToAuto?: boolean,
   ) => {
-    if (!activeRunId) return;
-    await submitApproval(activeRunId, {
+    const targetRunId = activeConvId
+      ? chatState.streamsByConv[activeConvId]?.runId
+      : null;
+    if (!targetRunId) return;
+    await submitApproval(targetRunId, {
       approvalId,
       decision,
       reason,
@@ -324,11 +313,36 @@ export function App() {
     setSettings(updated);
   };
 
+  const activeMessages = activeConvId
+    ? (chatState.messagesByConv[activeConvId] ?? [])
+    : [];
+  const activeRunState = activeConvId
+    ? chatState.streamsByConv[activeConvId]
+    : undefined;
+  const activeErrorBanner =
+    (activeConvId ? chatState.errorsByConv[activeConvId] : null) ?? globalError;
+
+  const runningConversationIds = useMemo(
+    () => new Set(Object.keys(chatState.streamsByConv)),
+    [chatState.streamsByConv],
+  );
+  const approvalPendingConversationIds = useMemo(
+    () =>
+      new Set(
+        Object.entries(chatState.streamsByConv)
+          .filter(([, run]) => Boolean(run.pendingApproval))
+          .map(([id]) => id),
+      ),
+    [chatState.streamsByConv],
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
       <Sidebar
         conversations={conversations}
         activeConversationId={activeConvId}
+        runningConversationIds={runningConversationIds}
+        approvalPendingConversationIds={approvalPendingConversationIds}
         activeNotesCount={notes.filter((n) => n.enabled).length}
         servers={servers}
         onSelectConversation={handleSelectConversation}
@@ -350,11 +364,12 @@ export function App() {
         />
 
         <ChatView
-          messages={messages}
-          streamingMessage={streamingMessage}
-          pendingApproval={pendingApproval}
-          isBusy={Boolean(streamingMessage)}
-          errorBanner={errorBanner}
+          conversationId={activeConvId}
+          messages={activeMessages}
+          streamingMessage={activeRunState?.streamingMessage ?? null}
+          pendingApproval={activeRunState?.pendingApproval ?? null}
+          isBusy={Boolean(activeRunState)}
+          errorBanner={activeErrorBanner}
           onSendMessage={handleSendMessage}
           onStopRun={handleStopRun}
           onApprovalDecision={handleApprovalDecision}

@@ -11,6 +11,12 @@ import {
   detectBrowserExecutable,
   resolveBrowserConfig,
 } from '../src/browser/index.js';
+import {
+  appendInstanceVars,
+  formatUnixTimestamp,
+  parseConcourseBuildEventsSse,
+  parseFlyrcToken,
+} from '../src/concourse/index.js';
 import { toConfluenceStorageHtml } from '../src/confluence/index.js';
 import { buildDesktopPowerShellScript } from '../src/desktop/index.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
@@ -68,7 +74,7 @@ test('validateReadOnlyInfluxQL allows SELECT/SHOW and blocks mutating queries', 
   );
 });
 
-test('all 10 built-in MCP servers complete stdio handshake and listTools()', async () => {
+test('all 11 built-in MCP servers complete stdio handshake and listTools()', async () => {
   const expected: Array<[string, string[]]> = [
     ['filesystem', ['list_directory', 'read_file', 'search_files', 'grep_content', 'write_file', 'edit_file']],
     [
@@ -100,6 +106,26 @@ test('all 10 built-in MCP servers complete stdio handshake and listTools()', asy
     ],
     ['confluence', ['search_pages', 'get_page', 'list_spaces', 'get_page_children', 'create_page', 'update_page']],
     ['gitlab', ['search_projects', 'get_project', 'list_branches', 'get_repo_file', 'git_inspect', 'clone_project', 'git_exec']],
+    [
+      'concourse',
+      [
+        'get_info',
+        'list_teams',
+        'list_pipelines',
+        'get_pipeline_config',
+        'list_jobs',
+        'list_job_builds',
+        'list_recent_builds',
+        'get_build_details',
+        'get_build_logs',
+        'list_resources',
+        'get_resource_versions',
+        'trigger_job',
+        'abort_build',
+        'set_pipeline_paused',
+        'set_job_paused',
+      ],
+    ],
     ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
     ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
     ['terminal', ['get_environment_info', 'run_command']],
@@ -746,4 +772,303 @@ test('desktop MCP helpers generate Windows UI Automation & Win32 PowerShell scri
   assert.match(buildDesktopPowerShellScript('click_element'), /mouse_event/);
   assert.match(buildDesktopPowerShellScript('type_text'), /Clipboard\]::SetText/);
   assert.match(buildDesktopPowerShellScript('capture_screenshot'), /CopyFromScreen/);
+});
+
+test('Concourse CI/CD helpers parse ~/.flyrc tokens, instance vars, timestamps, and SSE build logs', () => {
+  const sampleFlyrc = `
+targets:
+  corp-prod:
+    api: https://concourse.company.local/
+    team: apigw
+    token:
+      type: Bearer
+      value: tok-prod-123
+  corp-dev:
+    api: https://concourse-dev.company.local
+    team: main
+    token:
+      type: Bearer
+      value: tok-dev-456
+`;
+
+  const byTarget = parseFlyrcToken(sampleFlyrc, { target: 'corp-prod' });
+  assert.equal(byTarget?.tokenValue, 'tok-prod-123');
+  assert.equal(byTarget?.team, 'apigw');
+
+  const byUrl = parseFlyrcToken(sampleFlyrc, {
+    baseUrl: 'https://concourse-dev.company.local/',
+  });
+  assert.equal(byUrl?.target, 'corp-dev');
+  assert.equal(byUrl?.tokenValue, 'tok-dev-456');
+
+  const withVars = appendInstanceVars('https://concourse.local/api/v1/teams/main/pipelines/app/jobs', {
+    env: 'prod',
+  });
+  assert.ok(withVars.includes('vars.env=%22prod%22'));
+
+  assert.equal(formatUnixTimestamp(1733660000), '2024-12-08T12:13:20.000Z');
+  assert.equal(formatUnixTimestamp(null), null);
+
+  const sseSample = [
+    'id: 0',
+    'event: event',
+    'data: {"event":"start-task","data":{"origin":{"id":"deploy"}}}',
+    '',
+    'id: 1',
+    'event: event',
+    'data: {"event":"log","data":{"payload":"\\u001b[32mDeploying v2.4.1 to prod\\u001b[0m\\r\\n"}}',
+    '',
+    'id: 2',
+    'event: event',
+    'data: {"event":"finish-task","data":{"exit_status":0}}',
+    '',
+    'id: 3',
+    'event: end',
+    'data: {}',
+    '',
+  ].join('\n');
+
+  const parsedLogs = parseConcourseBuildEventsSse(sseSample);
+  assert.equal(parsedLogs.finished, true);
+  assert.match(parsedLogs.logText, /Deploying v2\.4\.1 to prod/);
+  assert.match(parsedLogs.logText, /exit=0/);
+});
+
+test('Concourse MCP server authenticates via /sky/issuer/token and inspects v8.3.4 pipelines, deployments, and versions', async () => {
+  let tokenRequested = false;
+  const mockConcourse = http.createServer((req, res) => {
+    const url = req.url ?? '';
+
+    if (req.method === 'POST' && url === '/sky/issuer/token') {
+      tokenRequested = true;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'sky-jwt-token', token_type: 'Bearer', expires_in: 3600 }));
+      return;
+    }
+
+    if (req.headers.authorization !== 'Bearer sky-jwt-token') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+
+    if (url === '/api/v1/info') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ version: '8.3.4', worker_version: '2.5' }));
+      return;
+    }
+
+    if (url === '/api/v1/teams/apigw/pipelines') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          {
+            id: 10,
+            name: 'payment-gateway',
+            team_name: 'apigw',
+            paused: false,
+            archived: false,
+            last_updated: 1733660000,
+          },
+        ]),
+      );
+      return;
+    }
+
+    if (url.startsWith('/api/v1/teams/apigw/builds')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          {
+            id: 901,
+            name: '42',
+            status: 'succeeded',
+            team_name: 'apigw',
+            pipeline_name: 'payment-gateway',
+            job_name: 'deploy-prod',
+            start_time: 1733659900,
+            end_time: 1733660020,
+            created_by: 'berat',
+          },
+        ]),
+      );
+      return;
+    }
+
+    if (url === '/api/v1/builds/901') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 901,
+          name: '42',
+          status: 'succeeded',
+          team_name: 'apigw',
+          pipeline_name: 'payment-gateway',
+          job_name: 'deploy-prod',
+          start_time: 1733659900,
+          end_time: 1733660020,
+          created_by: 'berat',
+        }),
+      );
+      return;
+    }
+
+    if (url === '/api/v1/builds/901/resources') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          inputs: [
+            {
+              name: 'app-image',
+              resource: 'app-image',
+              type: 'registry-image',
+              version: { digest: 'sha256:abc123', tag: 'v2.4.1' },
+              metadata: [{ name: 'tag', value: 'v2.4.1' }],
+              first_occurrence: true,
+            },
+          ],
+          outputs: [
+            {
+              name: 'prod-release',
+              type: 'semver',
+              version: { number: '2.4.1' },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (url.startsWith('/api/v1/teams/apigw/pipelines/payment-gateway/resources/app-image/versions?')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          {
+            id: 55,
+            version: { digest: 'sha256:abc123', tag: 'v2.4.1' },
+            metadata: [{ name: 'tag', value: 'v2.4.1' }],
+            enabled: true,
+          },
+        ]),
+      );
+      return;
+    }
+
+    if (url === '/api/v1/teams/apigw/pipelines/payment-gateway/resources/app-image/versions/55/input_to') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          { id: 901, name: '42', status: 'succeeded', pipeline_name: 'payment-gateway', job_name: 'deploy-prod', end_time: 1733660020 },
+        ]),
+      );
+      return;
+    }
+
+    if (url === '/api/v1/teams/apigw/pipelines/payment-gateway/resources/app-image/versions/55/output_of') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+
+    if (url === '/api/v1/builds/901/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: event\ndata: {"event":"log","data":{"payload":"Applied version v2.4.1 cleanly\\n"}}\n\n');
+      res.write('event: end\ndata: {}\n\n');
+      res.end();
+      return;
+    }
+
+    if (
+      req.method === 'POST' &&
+      url === '/api/v1/teams/apigw/pipelines/payment-gateway/jobs/deploy-prod/builds'
+    ) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 902, name: '43', status: 'started', pipeline_name: 'payment-gateway', job_name: 'deploy-prod' }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockConcourse.listen(0, '127.0.0.1', resolve));
+  const addr = mockConcourse.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+  const client = await connectMcp('concourse', {
+    CONCOURSE_BASE_URL: `http://127.0.0.1:${port}`,
+    CONCOURSE_TEAM: 'apigw',
+    CONCOURSE_USERNAME: 'berat',
+    CONCOURSE_PASSWORD: 'secret',
+  });
+
+  try {
+    const infoRes = await client.callTool({ name: 'get_info', arguments: {} });
+    const infoJson = JSON.parse((infoRes.content as Array<{ text: string }>)[0].text) as {
+      version: string;
+      authSource: string;
+    };
+    assert.equal(tokenRequested, true);
+    assert.equal(infoJson.version, '8.3.4');
+
+    const recentRes = await client.callTool({
+      name: 'list_recent_builds',
+      arguments: { pipeline_filter: 'payment', job_filter: 'deploy-prod' },
+    });
+    const recentJson = JSON.parse((recentRes.content as Array<{ text: string }>)[0].text) as {
+      builds: Array<{ id: number; duration_seconds: number; created_by: string }>;
+    };
+    assert.equal(recentJson.builds[0].id, 901);
+    assert.equal(recentJson.builds[0].duration_seconds, 120);
+    assert.equal(recentJson.builds[0].created_by, 'berat');
+
+    const detailRes = await client.callTool({
+      name: 'get_build_details',
+      arguments: { build_id: 901 },
+    });
+    const detailJson = JSON.parse((detailRes.content as Array<{ text: string }>)[0].text) as {
+      inputs: Array<{ name: string; version: { tag: string } }>;
+      outputs: Array<{ name: string; version: { number: string } }>;
+    };
+    assert.equal(detailJson.inputs[0].version.tag, 'v2.4.1');
+    assert.equal(detailJson.outputs[0].version.number, '2.4.1');
+
+    const verRes = await client.callTool({
+      name: 'get_resource_versions',
+      arguments: {
+        pipeline: 'payment-gateway',
+        resource: 'app-image',
+        include_builds_for_version_id: 55,
+      },
+    });
+    const verJson = JSON.parse((verRes.content as Array<{ text: string }>)[0].text) as {
+      versions: Array<{ id: number }>;
+      version_usage: { input_to: Array<{ id: number; job_name: string }> };
+    };
+    assert.equal(verJson.versions[0].id, 55);
+    assert.equal(verJson.version_usage.input_to[0].job_name, 'deploy-prod');
+
+    const logsRes = await client.callTool({
+      name: 'get_build_logs',
+      arguments: { build_id: 901 },
+    });
+    const logsJson = JSON.parse((logsRes.content as Array<{ text: string }>)[0].text) as {
+      logText: string;
+    };
+    assert.match(logsJson.logText, /Applied version v2\.4\.1 cleanly/);
+
+    const trigRes = await client.callTool({
+      name: 'trigger_job',
+      arguments: { pipeline: 'payment-gateway', job: 'deploy-prod' },
+    });
+    const trigJson = JSON.parse((trigRes.content as Array<{ text: string }>)[0].text) as {
+      ok: boolean;
+      build: { id: number; build_number: string };
+    };
+    assert.equal(trigJson.ok, true);
+    assert.equal(trigJson.build.id, 902);
+  } finally {
+    await client.close();
+    await new Promise<void>((resolve) => mockConcourse.close(() => resolve()));
+  }
 });

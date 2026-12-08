@@ -33,7 +33,7 @@ const CATEGORY_KEYWORDS: Array<{ category: NoteCategory; pattern: RegExp }> = [
   },
   {
     category: 'services',
-    pattern: /\b(servis|service|ortam|env|prod|preprod|uat|test|dev|staging|url|endpoint|port|db|veritaban[ıi]|cluster|k8s|kubernetes|pod)\b/i,
+    pattern: /\b(servis|service|ortam|env|prod|preprod|uat|test|dev|staging|url|endpoint|port|db|veritaban[ıi]|cluster|k8s|kubernetes|pod|concourse|pipeline|deploy|deployment|release|versiyon|version|build|ci\/?cd|fly)\b/i,
   },
 ];
 

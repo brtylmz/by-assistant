@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { MessageBubble } from './MessageBubble.js';
 
 interface ChatViewProps {
+  conversationId: string | null;
   messages: ChatMessage[];
   streamingMessage: ChatMessage | null;
   pendingApproval: { approvalId: string; toolCall: ToolCallTrace } | null;
@@ -41,6 +42,7 @@ const STARTER_PROMPTS = [
 ];
 
 export function ChatView({
+  conversationId,
   messages,
   streamingMessage,
   pendingApproval,
@@ -50,8 +52,18 @@ export function ChatView({
   onStopRun,
   onApprovalDecision,
 }: ChatViewProps) {
-  const [input, setInput] = useState('');
+  const [draftsByConv, setDraftsByConv] = useState<Record<string, string>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const draftKey = conversationId ?? '__new__';
+  const input = draftsByConv[draftKey] ?? '';
+
+  const setInput = (next: string) => {
+    setDraftsByConv((prev) => ({ ...prev, [draftKey]: next }));
+  };
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [conversationId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -60,7 +72,7 @@ export function ChatView({
   const submit = () => {
     const trimmed = input.trim();
     if (!trimmed || isBusy) return;
-    setInput('');
+    setDraftsByConv((prev) => ({ ...prev, [draftKey]: '' }));
     onSendMessage(trimmed);
   };
 
@@ -80,8 +92,9 @@ export function ChatView({
                   On-Premise API Gateway Asistanına Hoş Geldin
                 </h2>
                 <p className="mx-auto mt-1.5 max-w-xl text-sm text-slate-400">
-                  Jira, Confluence, GitLab, lokal dosyalar, OpenSearch ve InfluxDB v1
-                  üzerinde MCP araçlarıyla analiz yapabilir; kod klonlayıp düzenleyebilirim.
+                  Jira, Confluence, GitLab, Concourse CI/CD, lokal dosyalar, OpenSearch ve
+                  InfluxDB v1 üzerinde MCP araçlarıyla analiz yapabilir; kod klonlayıp
+                  düzenleyebilirim.
                 </p>
               </div>
 

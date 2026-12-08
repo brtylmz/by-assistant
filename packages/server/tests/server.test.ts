@@ -626,21 +626,25 @@ console.log(JSON.stringify({
   await store.init();
   await store.updateSettings({ approvalMode: 'ask', activeModel: 'copilot:gpt-5' });
   const mcpManager = new McpManager();
-  const approvalManager = new ApprovalManager();
+  const approvalManager = new ApprovalManager(5_000);
   const orchestrator = new AgentOrchestrator(store, mcpManager, approvalManager);
 
   try {
     const conv = await store.createConversation('Copilot Test');
     const events: ChatStreamEvent[] = [];
+    let activeRunId = '';
 
     await orchestrator.runChatTurn({
       conversationId: conv.id,
       userMessage: 'workspace dışındaki dosyayı oku',
       emit: (evt) => {
         events.push(evt);
+        if (evt.type === 'run_started') {
+          activeRunId = evt.runId;
+        }
         if (evt.type === 'tool_approval_required') {
           setImmediate(() => {
-            approvalManager.resolveApproval(evt.approvalId, {
+            approvalManager.resolveApproval(activeRunId, evt.approvalId, {
               approved: true,
               switchToAuto: true,
             });
@@ -689,6 +693,116 @@ console.log(JSON.stringify({
     if (prevAllowAll === undefined) delete process.env.COPILOT_ALLOW_ALL;
     else process.env.COPILOT_ALLOW_ALL = prevAllowAll;
 
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/chat handles parallel streams across two conversations without mixing messages', async () => {
+  const mockLiteLLM = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      let body = '';
+      for await (const chunk of req) {
+        body += Buffer.from(chunk).toString('utf8');
+      }
+      const isAlpha = body.includes('SORU_ALPHA');
+      const replyFirst = isAlpha ? 'ALPHA_1 ' : 'BETA_1 ';
+      const replySecond = isAlpha ? 'ALPHA_2' : 'BETA_2';
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: replyFirst } }] })}\n\n`);
+      setTimeout(() => {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: replySecond }, finish_reason: 'stop' }] })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }, isAlpha ? 80 : 20);
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockLiteLLM.listen(0, '127.0.0.1', resolve));
+  const llmAddr = mockLiteLLM.address();
+  const llmPort = typeof llmAddr === 'object' && llmAddr ? llmAddr.port : 0;
+
+  const prevBase = process.env.LITELLM_BASE_URL;
+  const prevKey = process.env.LITELLM_API_KEY;
+  process.env.LITELLM_BASE_URL = `http://127.0.0.1:${llmPort}`;
+  process.env.LITELLM_API_KEY = 'sk-test';
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-parallel-chat-'));
+  const store = new DataStore(tmpDir, 'test-model');
+  await store.init();
+  const mcpManager = new McpManager();
+  const app = createApp({ dataStore: store, mcpManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const convA = await store.createConversation('Paralel A');
+    const convB = await store.createConversation('Paralel B');
+
+    const [resA, resB] = await Promise.all([
+      fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: convA.id, message: 'SORU_ALPHA' }),
+      }),
+      fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: convB.id, message: 'SORU_BETA' }),
+      }),
+    ]);
+
+    assert.equal(resA.status, 200);
+    assert.equal(resB.status, 200);
+
+    const parseSseText = async (res: Response) => {
+      const raw = await res.text();
+      return raw
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => JSON.parse(l.slice(5).trim()) as { type: string; conversationId?: string; message?: { content: string } });
+    };
+
+    const [eventsA, eventsB] = await Promise.all([parseSseText(resA), parseSseText(resB)]);
+    const startedA = eventsA.find((e) => e.type === 'run_started');
+    const startedB = eventsB.find((e) => e.type === 'run_started');
+    assert.equal(startedA?.conversationId, convA.id);
+    assert.equal(startedB?.conversationId, convB.id);
+
+    const doneA = eventsA.find((e) => e.type === 'done');
+    const doneB = eventsB.find((e) => e.type === 'done');
+    assert.equal(doneA?.message?.content, 'ALPHA_1 ALPHA_2');
+    assert.equal(doneB?.message?.content, 'BETA_1 BETA_2');
+
+    const persistedA = store.getConversation(convA.id);
+    const persistedB = store.getConversation(convB.id);
+    assert.deepEqual(
+      persistedA?.messages.map((m) => m.content),
+      ['SORU_ALPHA', 'ALPHA_1 ALPHA_2'],
+    );
+    assert.deepEqual(
+      persistedB?.messages.map((m) => m.content),
+      ['SORU_BETA', 'BETA_1 BETA_2'],
+    );
+  } finally {
+    if (prevBase === undefined) delete process.env.LITELLM_BASE_URL;
+    else process.env.LITELLM_BASE_URL = prevBase;
+    if (prevKey === undefined) delete process.env.LITELLM_API_KEY;
+    else process.env.LITELLM_API_KEY = prevKey;
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => mockLiteLLM.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

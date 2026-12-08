@@ -19,6 +19,7 @@ const SERVER_BADGE_STYLES: Record<string, string> = {
   jira: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
   confluence: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
   gitlab: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+  concourse: 'bg-lime-500/15 text-lime-300 border-lime-500/30',
   opensearch: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   influxdb: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
   terminal: 'bg-teal-500/15 text-teal-300 border-teal-500/30',

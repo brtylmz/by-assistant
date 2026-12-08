@@ -11,7 +11,7 @@
     "build": "npm run build --workspace=@by-assistant/shared && npm run build --workspace=@by-assistant/mcp-servers && npm run build --workspace=@by-assistant/server && npm run build --workspace=@by-assistant/web",
     "start": "npm run start --workspace=@by-assistant/server",
     "typecheck": "npm run typecheck --workspace=@by-assistant/shared && npm run typecheck --workspace=@by-assistant/mcp-servers && npm run typecheck --workspace=@by-assistant/server && npm run typecheck --workspace=@by-assistant/web",
-    "test": "npm test --workspace=@by-assistant/shared && npm test --workspace=@by-assistant/mcp-servers && npm test --workspace=@by-assistant/server"
+    "test": "npm test --workspace=@by-assistant/shared && npm test --workspace=@by-assistant/mcp-servers && npm test --workspace=@by-assistant/server && npm test --workspace=@by-assistant/web"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
