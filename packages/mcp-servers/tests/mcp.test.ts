@@ -109,6 +109,7 @@ test('all 11 built-in MCP servers complete stdio handshake and listTools()', asy
     [
       'concourse',
       [
+        'list_instances',
         'get_info',
         'list_teams',
         'list_pipelines',
@@ -126,8 +127,8 @@ test('all 11 built-in MCP servers complete stdio handshake and listTools()', asy
         'set_job_paused',
       ],
     ],
-    ['opensearch', ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
-    ['influxdb', ['list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
+    ['opensearch', ['list_clusters', 'list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs']],
+    ['influxdb', ['list_instances', 'list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
     ['terminal', ['get_environment_info', 'run_command']],
     ['outlook', ['get_mailbox_info', 'list_folders', 'search_emails', 'get_email']],
     ['browser', ['list_tabs', 'select_tab', 'open_page', 'get_page_snapshot', 'get_page_text', 'take_screenshot', 'get_console_errors', 'click', 'fill', 'select_option', 'press_key', 'close_browser']],
@@ -1070,5 +1071,213 @@ test('Concourse MCP server authenticates via /sky/issuer/token and inspects v8.3
   } finally {
     await client.close();
     await new Promise<void>((resolve) => mockConcourse.close(() => resolve()));
+  }
+});
+
+test('OpenSearch, InfluxDB and Concourse MCP servers support multiple configured instances', async () => {
+  const createMockHttp = (tag: string) =>
+    http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/_search')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            took: 3,
+            hits: {
+              total: { value: 1 },
+              hits: [{ _index: `${tag}-logs`, _id: '1', _source: { env: tag, status: 500 } }],
+            },
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/query') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            results: [
+              {
+                series: [
+                  {
+                    name: 'metrics',
+                    columns: ['time', 'env', 'db'],
+                    values: [['2026-12-16T10:00:00Z', tag, url.searchParams.get('db') ?? '']],
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/api/v1/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: `8.3.4-${tag}` }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+  const serverA = createMockHttp('prod');
+  const serverB = createMockHttp('test');
+  await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', resolve));
+
+  const addrA = serverA.address();
+  const addrB = serverB.address();
+  const urlA = `http://127.0.0.1:${typeof addrA === 'object' && addrA ? addrA.port : 0}`;
+  const urlB = `http://127.0.0.1:${typeof addrB === 'object' && addrB ? addrB.port : 0}`;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-multi-'));
+  const osClustersFile = path.join(tmpDir, 'opensearch-clusters.json');
+  await fs.writeFile(
+    osClustersFile,
+    JSON.stringify([
+      {
+        name: 'prod-apigw',
+        url: urlA,
+        defaultIndex: 'prod-logs-*',
+        description: 'Prod API Gateway',
+        default: true,
+      },
+      {
+        name: 'test-apigw',
+        url: urlB,
+        defaultIndex: 'test-logs-*',
+        description: 'Test API Gateway',
+      },
+    ]),
+    'utf8',
+  );
+
+  try {
+    // 1) OpenSearch via JSON file path
+    const osClient = await connectMcp('opensearch', {
+      OPENSEARCH_CLUSTERS: osClustersFile,
+    });
+    try {
+      const listRes = await osClient.callTool({ name: 'list_clusters', arguments: {} });
+      const listJson = JSON.parse((listRes.content as Array<{ text: string }>)[0].text) as {
+        count: number;
+        clusters: Array<{ name: string; isDefault: boolean }>;
+      };
+      assert.equal(listJson.count, 2);
+      assert.equal(listJson.clusters[0].name, 'prod-apigw');
+      assert.equal(listJson.clusters[0].isDefault, true);
+
+      const prodLogs = await osClient.callTool({ name: 'search_logs', arguments: {} });
+      const prodJson = JSON.parse((prodLogs.content as Array<{ text: string }>)[0].text) as {
+        cluster: string;
+        hits: Array<{ env: string }>;
+      };
+      assert.equal(prodJson.cluster, 'prod-apigw');
+      assert.equal(prodJson.hits[0].env, 'prod');
+
+      const testLogs = await osClient.callTool({
+        name: 'search_logs',
+        arguments: { cluster: 'test-apigw' },
+      });
+      const testJson = JSON.parse((testLogs.content as Array<{ text: string }>)[0].text) as {
+        cluster: string;
+        hits: Array<{ env: string }>;
+      };
+      assert.equal(testJson.cluster, 'test-apigw');
+      assert.equal(testJson.hits[0].env, 'test');
+
+      const missingCluster = await osClient.callTool({
+        name: 'search_logs',
+        arguments: { cluster: 'nonexistent' },
+      });
+      assert.equal(missingCluster.isError, true);
+      assert.match(
+        (missingCluster.content as Array<{ text: string }>)[0].text,
+        /prod-apigw, test-apigw/,
+      );
+    } finally {
+      await osClient.close();
+    }
+
+    // 2) InfluxDB via inline JSON list
+    const influxClient = await connectMcp('influxdb', {
+      INFLUXDB_INSTANCES: JSON.stringify([
+        { name: 'prod-metrics', url: urlA, database: 'prod_db', default: true },
+        { name: 'test-metrics', url: urlB, database: 'test_db' },
+      ]),
+    });
+    try {
+      const listRes = await influxClient.callTool({ name: 'list_instances', arguments: {} });
+      const listJson = JSON.parse((listRes.content as Array<{ text: string }>)[0].text) as {
+        count: number;
+        instances: Array<{ name: string; defaultDatabase?: string }>;
+      };
+      assert.equal(listJson.count, 2);
+      assert.equal(listJson.instances[1].defaultDatabase, 'test_db');
+
+      const testRes = await influxClient.callTool({
+        name: 'query_metrics',
+        arguments: {
+          instance: 'test-metrics',
+          query: 'SELECT * FROM metrics',
+        },
+      });
+      const testJson = JSON.parse((testRes.content as Array<{ text: string }>)[0].text) as {
+        instance: string;
+        database: string;
+        series: Array<{ rows: Array<{ env: string; db: string }> }>;
+      };
+      assert.equal(testJson.instance, 'test-metrics');
+      assert.equal(testJson.database, 'test_db');
+      assert.equal(testJson.series[0].rows[0].env, 'test');
+      assert.equal(testJson.series[0].rows[0].db, 'test_db');
+    } finally {
+      await influxClient.close();
+    }
+
+    // 3) Concourse via inline JSON list
+    const concourseClient = await connectMcp('concourse', {
+      CONCOURSE_INSTANCES: JSON.stringify([
+        { name: 'prod-ci', url: urlA, team: 'apigw-prod', token: 'tok-prod', default: true },
+        { name: 'test-ci', url: urlB, team: 'apigw-test', token: 'tok-test' },
+      ]),
+    });
+    try {
+      const listRes = await concourseClient.callTool({ name: 'list_instances', arguments: {} });
+      const listJson = JSON.parse((listRes.content as Array<{ text: string }>)[0].text) as {
+        count: number;
+        instances: Array<{ name: string; defaultTeam: string }>;
+      };
+      assert.equal(listJson.count, 2);
+      assert.equal(listJson.instances[1].defaultTeam, 'apigw-test');
+
+      const prodInfo = await concourseClient.callTool({ name: 'get_info', arguments: {} });
+      const prodJson = JSON.parse((prodInfo.content as Array<{ text: string }>)[0].text) as {
+        instance: string;
+        version: string;
+        defaultTeam: string;
+      };
+      assert.equal(prodJson.instance, 'prod-ci');
+      assert.equal(prodJson.version, '8.3.4-prod');
+      assert.equal(prodJson.defaultTeam, 'apigw-prod');
+
+      const testInfo = await concourseClient.callTool({
+        name: 'get_info',
+        arguments: { instance: 'test-ci' },
+      });
+      const testJson = JSON.parse((testInfo.content as Array<{ text: string }>)[0].text) as {
+        instance: string;
+        version: string;
+        defaultTeam: string;
+      };
+      assert.equal(testJson.instance, 'test-ci');
+      assert.equal(testJson.version, '8.3.4-test');
+      assert.equal(testJson.defaultTeam, 'apigw-test');
+    } finally {
+      await concourseClient.close();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+    await new Promise<void>((resolve) => serverA.close(() => resolve()));
+    await new Promise<void>((resolve) => serverB.close(() => resolve()));
   }
 });

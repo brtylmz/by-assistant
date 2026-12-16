@@ -13,6 +13,11 @@ export interface McpServerDefinition {
   requiredEnvVars: string[];
   /**
    * Optional alternative groups where at least one group must be satisfied
+   * (e.g. single URL env var OR multi-instance list env var).
+   */
+  requiredEnvAlternatives?: string[][];
+  /**
+   * Optional alternative groups where at least one group must be satisfied
    * (e.g. PAT token OR Basic auth username+password).
    */
   authEnvAlternatives?: string[][];
@@ -53,6 +58,16 @@ export function getMissingEnvVars(def: McpServerDefinition): string[] {
   for (const v of def.requiredEnvVars) {
     if (!(process.env[v] ?? '').trim()) {
       missing.push(v);
+    }
+  }
+  if (def.requiredEnvAlternatives && def.requiredEnvAlternatives.length > 0) {
+    const anySatisfied = def.requiredEnvAlternatives.some((group) =>
+      group.every((v) => Boolean((process.env[v] ?? '').trim())),
+    );
+    if (!anySatisfied) {
+      missing.push(
+        def.requiredEnvAlternatives.map((g) => g.join(' + ')).join(' VEYA '),
+      );
     }
   }
   if (def.authEnvAlternatives && def.authEnvAlternatives.length > 0) {
@@ -154,8 +169,10 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       description:
         'Concourse pipeline larını, deployment geçmişini (ne zaman taşındı), build input/output resource versiyonlarını, logları inceleme ve job tetikleme.',
       ...resolveBuiltinMcpLaunch('concourse'),
-      requiredEnvVars: ['CONCOURSE_BASE_URL'],
+      requiredEnvVars: [],
+      requiredEnvAlternatives: [['CONCOURSE_BASE_URL'], ['CONCOURSE_INSTANCES']],
       readTools: [
+        'list_instances',
         'get_info',
         'list_teams',
         'list_pipelines',
@@ -181,8 +198,9 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       label: 'On-Prem OpenSearch',
       description: 'API Gateway log indexleri, mapping inceleme, log arama ve aggregation.',
       ...resolveBuiltinMcpLaunch('opensearch'),
-      requiredEnvVars: ['OPENSEARCH_BASE_URL'],
-      readTools: ['list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs'],
+      requiredEnvVars: [],
+      requiredEnvAlternatives: [['OPENSEARCH_BASE_URL'], ['OPENSEARCH_CLUSTERS']],
+      readTools: ['list_clusters', 'list_indices', 'get_index_mapping', 'search_logs', 'aggregate_logs'],
       writeTools: [],
       defaultRisk: 'read',
     },
@@ -191,8 +209,9 @@ export function loadMcpRegistry(): McpServerDefinition[] {
       label: 'On-Prem InfluxDB v1',
       description: 'Salt okunur InfluxQL ile API Gateway metriklerini ve şemayı sorgulama.',
       ...resolveBuiltinMcpLaunch('influxdb'),
-      requiredEnvVars: ['INFLUXDB_BASE_URL'],
-      readTools: ['list_databases', 'show_measurements', 'show_schema', 'query_metrics'],
+      requiredEnvVars: [],
+      requiredEnvAlternatives: [['INFLUXDB_BASE_URL'], ['INFLUXDB_INSTANCES']],
+      readTools: ['list_instances', 'list_databases', 'show_measurements', 'show_schema', 'query_metrics'],
       writeTools: [],
       defaultRisk: 'read',
     },

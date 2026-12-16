@@ -9,7 +9,15 @@ import {
   onPremFetch,
   readJsonOrThrow,
 } from '@by-assistant/shared';
-import { errorResult, formatError, okResult, requireEnvVars } from '../common.js';
+import {
+  errorResult,
+  extractProfileBaseUrl,
+  formatError,
+  loadNamedProfiles,
+  okResult,
+  selectNamedProfile,
+  type NamedServiceProfile,
+} from '../common.js';
 
 const FORBIDDEN_INFLUX_KEYWORDS = /\b(DROP|DELETE|CREATE|ALTER|GRANT|REVOKE|KILL|INTO)\b/i;
 
@@ -38,24 +46,86 @@ export function validateReadOnlyInfluxQL(query: string): { ok: true; query: stri
   return { ok: true, query: cleaned };
 }
 
-function getInfluxConfig() {
-  const missing = requireEnvVars(['INFLUXDB_BASE_URL'], 'On-Prem InfluxDB v1');
-  if (missing) {
-    throw new Error(missing);
-  }
-  const baseUrl = normalizeBaseUrl(process.env.INFLUXDB_BASE_URL ?? '');
-  const defaultDb = (process.env.INFLUXDB_DATABASE ?? '').trim();
-  const username = (process.env.INFLUXDB_USERNAME ?? '').trim();
-  const password = process.env.INFLUXDB_PASSWORD ?? '';
+export interface InfluxDbInstanceProfile extends NamedServiceProfile {
+  defaultDb: string;
+  username: string;
+  password: string;
+}
+
+export function loadInfluxInstances(): InfluxDbInstanceProfile[] {
+  const globalDb = (process.env.INFLUXDB_DATABASE ?? '').trim();
+  const globalUsername = (process.env.INFLUXDB_USERNAME ?? '').trim();
+  const globalPassword = process.env.INFLUXDB_PASSWORD ?? '';
+
+  return loadNamedProfiles<InfluxDbInstanceProfile>({
+    listEnvVar: 'INFLUXDB_INSTANCES',
+    legacyUrlEnvVar: 'INFLUXDB_BASE_URL',
+    serviceLabel: 'On-Prem InfluxDB v1',
+    parseEntry: (raw, index) => {
+      const name =
+        typeof raw.name === 'string' && raw.name.trim()
+          ? raw.name.trim()
+          : `influx-${index + 1}`;
+      const baseUrl = extractProfileBaseUrl(raw, `INFLUXDB_INSTANCES[${name}]`);
+      const description =
+        typeof raw.description === 'string' && raw.description.trim()
+          ? raw.description.trim()
+          : undefined;
+      const dbRaw =
+        typeof raw.database === 'string'
+          ? raw.database
+          : typeof raw.defaultDatabase === 'string'
+            ? raw.defaultDatabase
+            : typeof raw.default_database === 'string'
+              ? raw.default_database
+              : undefined;
+      const usernameRaw = typeof raw.username === 'string' ? raw.username : undefined;
+      const passwordRaw = typeof raw.password === 'string' ? raw.password : undefined;
+
+      return {
+        name,
+        baseUrl,
+        description,
+        isDefault: raw.default === true || raw.isDefault === true,
+        defaultDb: (dbRaw ?? globalDb).trim(),
+        username: (usernameRaw ?? globalUsername).trim(),
+        password: passwordRaw ?? globalPassword,
+      };
+    },
+    buildFallback: () => {
+      const legacyUrl = normalizeBaseUrl(process.env.INFLUXDB_BASE_URL ?? '');
+      if (!legacyUrl) return null;
+      return {
+        name: 'default',
+        baseUrl: legacyUrl,
+        defaultDb: globalDb,
+        username: globalUsername,
+        password: globalPassword,
+      };
+    },
+  });
+}
+
+function getInfluxConfig(instance?: string) {
+  const instances = loadInfluxInstances();
+  const profile = selectNamedProfile(instances, instance, 'On-Prem InfluxDB v1');
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
-  if (username && password) {
-    Object.assign(headers, buildAuthHeaders({ type: 'basic', username, password }));
+  if (profile.username && profile.password) {
+    Object.assign(
+      headers,
+      buildAuthHeaders({ type: 'basic', username: profile.username, password: profile.password }),
+    );
   }
 
-  return { baseUrl, headers, defaultDb };
+  return {
+    instance: profile.name,
+    baseUrl: profile.baseUrl,
+    headers,
+    defaultDb: profile.defaultDb,
+  };
 }
 
 interface InfluxV1Response {
@@ -76,7 +146,9 @@ async function runInfluxQuery(
   query: string,
   database?: string,
   maxRows = 100,
+  instance?: string,
 ): Promise<{
+  instance: string;
   query: string;
   database?: string;
   series: Array<{
@@ -92,7 +164,7 @@ async function runInfluxQuery(
     throw new Error(validation.error);
   }
 
-  const { baseUrl, headers, defaultDb } = getInfluxConfig();
+  const { instance: activeInstance, baseUrl, headers, defaultDb } = getInfluxConfig(instance);
   const db = (database ?? defaultDb).trim();
 
   const params = new URLSearchParams({ q: validation.query });
@@ -143,6 +215,7 @@ async function runInfluxQuery(
   }
 
   return {
+    instance: activeInstance,
     query: validation.query,
     database: db || undefined,
     series: seriesOut,
@@ -156,12 +229,41 @@ export function createInfluxDbServer(): McpServer {
   });
 
   server.tool(
-    'list_databases',
-    'InfluxDB v1 üzerindeki veritabanlarını listeler (read).',
+    'list_instances',
+    'Tanımlı InfluxDB v1 ortamlarını / instance profillerini listeler (read).',
     {},
     async () => {
       try {
-        return okResult(await runInfluxQuery('SHOW DATABASES'));
+        const instances = loadInfluxInstances();
+        return okResult({
+          count: instances.length,
+          instances: instances.map((i) => ({
+            name: i.name,
+            baseUrl: i.baseUrl,
+            defaultDatabase: i.defaultDb || undefined,
+            description: i.description,
+            isDefault: Boolean(i.isDefault),
+            hasAuth: Boolean(i.username && i.password),
+          })),
+        });
+      } catch (err) {
+        return errorResult(`InfluxDB list_instances hatası: ${formatError(err)}`);
+      }
+    },
+  );
+
+  server.tool(
+    'list_databases',
+    'InfluxDB v1 üzerindeki veritabanlarını listeler (read).',
+    {
+      instance: z
+        .string()
+        .optional()
+        .describe('Hedef InfluxDB instance adı (boşsa varsayılan; list_instances ile listelenebilir)'),
+    },
+    async ({ instance }) => {
+      try {
+        return okResult(await runInfluxQuery('SHOW DATABASES', undefined, 100, instance));
       } catch (err) {
         return errorResult(`InfluxDB list_databases hatası: ${formatError(err)}`);
       }
@@ -174,14 +276,18 @@ export function createInfluxDbServer(): McpServer {
     {
       database: z.string().optional().describe('Veritabanı adı (boşsa INFLUXDB_DATABASE)'),
       name_regex: z.string().optional().describe('Opsiyonel measurement filtre regex (örn: apigw)'),
+      instance: z
+        .string()
+        .optional()
+        .describe('Hedef InfluxDB instance adı (boşsa varsayılan; list_instances ile listelenebilir)'),
     },
-    async ({ database, name_regex }) => {
+    async ({ database, name_regex, instance }) => {
       try {
         const safeRegex = name_regex?.trim().replace(/\//g, '');
         const query = safeRegex
           ? `SHOW MEASUREMENTS WITH MEASUREMENT =~ /${safeRegex}/`
           : 'SHOW MEASUREMENTS';
-        return okResult(await runInfluxQuery(query, database, 200));
+        return okResult(await runInfluxQuery(query, database, 200, instance));
       } catch (err) {
         return errorResult(`InfluxDB show_measurements hatası: ${formatError(err)}`);
       }
@@ -194,15 +300,20 @@ export function createInfluxDbServer(): McpServer {
     {
       measurement: z.string().describe('Measurement adı'),
       database: z.string().optional().describe('Veritabanı adı (boşsa INFLUXDB_DATABASE)'),
+      instance: z
+        .string()
+        .optional()
+        .describe('Hedef InfluxDB instance adı (boşsa varsayılan; list_instances ile listelenebilir)'),
     },
-    async ({ measurement, database }) => {
+    async ({ measurement, database, instance }) => {
       try {
         const escaped = measurement.trim().replace(/"/g, '\\"');
         const [tags, fields] = await Promise.all([
-          runInfluxQuery(`SHOW TAG KEYS FROM "${escaped}"`, database, 200),
-          runInfluxQuery(`SHOW FIELD KEYS FROM "${escaped}"`, database, 200),
+          runInfluxQuery(`SHOW TAG KEYS FROM "${escaped}"`, database, 200, instance),
+          runInfluxQuery(`SHOW FIELD KEYS FROM "${escaped}"`, database, 200, instance),
         ]);
         return okResult({
+          instance: tags.instance,
           measurement,
           tagKeys: tags.series[0]?.rows ?? [],
           fieldKeys: fields.series[0]?.rows ?? [],
@@ -222,10 +333,14 @@ export function createInfluxDbServer(): McpServer {
         .describe('InfluxQL SELECT veya SHOW sorgusu (örn: SELECT mean(latency) FROM apigw WHERE time > now() - 1h GROUP BY time(1m))'),
       database: z.string().optional().describe('Veritabanı adı (boşsa INFLUXDB_DATABASE)'),
       max_rows: z.number().int().min(1).max(500).default(100),
+      instance: z
+        .string()
+        .optional()
+        .describe('Hedef InfluxDB instance adı (boşsa varsayılan; list_instances ile listelenebilir)'),
     },
-    async ({ query, database, max_rows }) => {
+    async ({ query, database, max_rows, instance }) => {
       try {
-        return okResult(await runInfluxQuery(query, database, max_rows));
+        return okResult(await runInfluxQuery(query, database, max_rows, instance));
       } catch (err) {
         return errorResult(`InfluxDB query_metrics hatası: ${formatError(err)}`);
       }

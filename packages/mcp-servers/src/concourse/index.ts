@@ -12,7 +12,15 @@ import {
   readJsonOrThrow,
   readTextOrThrow,
 } from '@by-assistant/shared';
-import { errorResult, formatError, okResult, requireEnvVars } from '../common.js';
+import {
+  errorResult,
+  extractProfileBaseUrl,
+  formatError,
+  loadNamedProfiles,
+  okResult,
+  selectNamedProfile,
+  type NamedServiceProfile,
+} from '../common.js';
 
 export interface FlyrcTargetToken {
   target: string;
@@ -82,11 +90,13 @@ interface ConcourseResourceVersionRaw {
   enabled?: boolean;
 }
 
-let cachedPasswordToken: {
-  cacheKey: string;
-  token: string;
-  expiresAtMs: number;
-} | null = null;
+const passwordTokenCache = new Map<
+  string,
+  {
+    token: string;
+    expiresAtMs: number;
+  }
+>();
 
 function unquoteYamlValue(raw: string): string {
   const trimmed = raw.trim();
@@ -362,39 +372,113 @@ export function parseConcourseBuildEventsSse(
   };
 }
 
-function getConcourseEnv() {
-  const missing = requireEnvVars(['CONCOURSE_BASE_URL'], 'On-Prem Concourse CI/CD');
-  if (missing) {
-    throw new Error(missing);
-  }
-  const baseUrl = normalizeBaseUrl(process.env.CONCOURSE_BASE_URL ?? '');
-  const defaultTeam = (process.env.CONCOURSE_TEAM ?? 'main').trim() || 'main';
-  const staticToken = (process.env.CONCOURSE_TOKEN ?? '').trim();
-  const username = (process.env.CONCOURSE_USERNAME ?? '').trim();
-  const password = process.env.CONCOURSE_PASSWORD ?? '';
-  const flyTarget = (process.env.CONCOURSE_FLY_TARGET ?? '').trim();
-  const flyrcPath =
-    (process.env.CONCOURSE_FLYRC_PATH ?? '').trim() || path.join(os.homedir(), '.flyrc');
-  const allowUnauthenticated = process.env.CONCOURSE_ALLOW_UNAUTHENTICATED === 'true';
-
-  return {
-    baseUrl,
-    defaultTeam,
-    staticToken,
-    username,
-    password,
-    flyTarget,
-    flyrcPath,
-    allowUnauthenticated,
-  };
+export interface ConcourseInstanceProfile extends NamedServiceProfile {
+  defaultTeam: string;
+  staticToken: string;
+  username: string;
+  password: string;
+  flyTarget: string;
+  flyrcPath: string;
+  allowUnauthenticated: boolean;
 }
 
-async function resolveConcourseAuth(forceRefresh = false): Promise<{
+export function loadConcourseInstances(): ConcourseInstanceProfile[] {
+  const globalTeam = (process.env.CONCOURSE_TEAM ?? 'main').trim() || 'main';
+  const globalToken = (process.env.CONCOURSE_TOKEN ?? '').trim();
+  const globalUsername = (process.env.CONCOURSE_USERNAME ?? '').trim();
+  const globalPassword = process.env.CONCOURSE_PASSWORD ?? '';
+  const globalFlyTarget = (process.env.CONCOURSE_FLY_TARGET ?? '').trim();
+  const globalFlyrcPath =
+    (process.env.CONCOURSE_FLYRC_PATH ?? '').trim() || path.join(os.homedir(), '.flyrc');
+  const globalAllowUnauth = process.env.CONCOURSE_ALLOW_UNAUTHENTICATED === 'true';
+
+  return loadNamedProfiles<ConcourseInstanceProfile>({
+    listEnvVar: 'CONCOURSE_INSTANCES',
+    legacyUrlEnvVar: 'CONCOURSE_BASE_URL',
+    serviceLabel: 'On-Prem Concourse CI/CD',
+    parseEntry: (raw, index) => {
+      const name =
+        typeof raw.name === 'string' && raw.name.trim()
+          ? raw.name.trim()
+          : `concourse-${index + 1}`;
+      const baseUrl = extractProfileBaseUrl(raw, `CONCOURSE_INSTANCES[${name}]`);
+      const description =
+        typeof raw.description === 'string' && raw.description.trim()
+          ? raw.description.trim()
+          : undefined;
+      const teamRaw =
+        typeof raw.team === 'string'
+          ? raw.team
+          : typeof raw.defaultTeam === 'string'
+            ? raw.defaultTeam
+            : undefined;
+      const tokenRaw = typeof raw.token === 'string' ? raw.token : undefined;
+      const usernameRaw = typeof raw.username === 'string' ? raw.username : undefined;
+      const passwordRaw = typeof raw.password === 'string' ? raw.password : undefined;
+      const flyTargetRaw =
+        typeof raw.flyTarget === 'string'
+          ? raw.flyTarget
+          : typeof raw.fly_target === 'string'
+            ? raw.fly_target
+            : undefined;
+      const flyrcPathRaw =
+        typeof raw.flyrcPath === 'string'
+          ? raw.flyrcPath
+          : typeof raw.flyrc_path === 'string'
+            ? raw.flyrc_path
+            : undefined;
+      const allowUnauthRaw =
+        typeof raw.allowUnauthenticated === 'boolean'
+          ? raw.allowUnauthenticated
+          : typeof raw.allow_unauthenticated === 'boolean'
+            ? raw.allow_unauthenticated
+            : undefined;
+
+      return {
+        name,
+        baseUrl,
+        description,
+        isDefault: raw.default === true || raw.isDefault === true,
+        defaultTeam: (teamRaw ?? globalTeam).trim() || 'main',
+        staticToken: (tokenRaw ?? globalToken).trim(),
+        username: (usernameRaw ?? globalUsername).trim(),
+        password: passwordRaw ?? globalPassword,
+        flyTarget: (flyTargetRaw ?? globalFlyTarget).trim(),
+        flyrcPath: (flyrcPathRaw ?? globalFlyrcPath).trim() || path.join(os.homedir(), '.flyrc'),
+        allowUnauthenticated: allowUnauthRaw ?? globalAllowUnauth,
+      };
+    },
+    buildFallback: () => {
+      const legacyUrl = normalizeBaseUrl(process.env.CONCOURSE_BASE_URL ?? '');
+      if (!legacyUrl) return null;
+      return {
+        name: 'default',
+        baseUrl: legacyUrl,
+        defaultTeam: globalTeam,
+        staticToken: globalToken,
+        username: globalUsername,
+        password: globalPassword,
+        flyTarget: globalFlyTarget,
+        flyrcPath: globalFlyrcPath,
+        allowUnauthenticated: globalAllowUnauth,
+      };
+    },
+  });
+}
+
+function getConcourseEnv(instance?: string): ConcourseInstanceProfile {
+  const instances = loadConcourseInstances();
+  return selectNamedProfile(instances, instance, 'On-Prem Concourse CI/CD');
+}
+
+async function resolveConcourseAuth(
+  cfg: ConcourseInstanceProfile,
+  forceRefresh = false,
+): Promise<{
   headers: Record<string, string>;
   source: string;
   flyrcTeam?: string;
 }> {
-  const cfg = getConcourseEnv();
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -405,13 +489,13 @@ async function resolveConcourseAuth(forceRefresh = false): Promise<{
   }
 
   const passCacheKey = `${cfg.baseUrl}:${cfg.username}`;
+  const cached = passwordTokenCache.get(passCacheKey);
   if (
     !forceRefresh &&
-    cachedPasswordToken &&
-    cachedPasswordToken.cacheKey === passCacheKey &&
-    Date.now() < cachedPasswordToken.expiresAtMs - 30_000
+    cached &&
+    Date.now() < cached.expiresAtMs - 30_000
   ) {
-    headers.Authorization = `Bearer ${cachedPasswordToken.token}`;
+    headers.Authorization = `Bearer ${cached.token}`;
     return { headers, source: 'sky:password-cache' };
   }
 
@@ -462,11 +546,10 @@ async function resolveConcourseAuth(forceRefresh = false): Promise<{
       typeof tokenPayload.expires_in === 'number' && tokenPayload.expires_in > 60
         ? tokenPayload.expires_in * 1000
         : 3600_000;
-    cachedPasswordToken = {
-      cacheKey: passCacheKey,
+    passwordTokenCache.set(passCacheKey, {
       token: tokenPayload.access_token,
       expiresAtMs: Date.now() + ttlMs,
-    };
+    });
     headers.Authorization = `Bearer ${tokenPayload.access_token}`;
     return { headers, source: 'sky:password' };
   }
@@ -476,24 +559,25 @@ async function resolveConcourseAuth(forceRefresh = false): Promise<{
   }
 
   throw new Error(
-    'Concourse kimlik doğrulaması yapılandırılmamış. CONCOURSE_TOKEN, CONCOURSE_USERNAME + CONCOURSE_PASSWORD veya `fly login` (~/.flyrc) gereklidir (public erişim için CONCOURSE_ALLOW_UNAUTHENTICATED=true).',
+    `Concourse (${cfg.name}) kimlik doğrulaması yapılandırılmamış. CONCOURSE_TOKEN, CONCOURSE_USERNAME + CONCOURSE_PASSWORD veya \`fly login\` (~/.flyrc) gereklidir (public erişim için CONCOURSE_ALLOW_UNAUTHENTICATED=true).`,
   );
 }
 
 async function concourseJson<T>(
   apiPath: string,
   options: {
+    instance?: string;
     method?: 'GET' | 'POST' | 'PUT';
     body?: unknown;
     instanceVars?: Record<string, unknown>;
     contextLabel: string;
   },
 ): Promise<T> {
-  const cfg = getConcourseEnv();
+  const cfg = getConcourseEnv(options.instance);
   const targetUrl = appendInstanceVars(`${cfg.baseUrl}${apiPath}`, options.instanceVars);
 
   const attempt = async (forceRefresh: boolean) => {
-    const { headers } = await resolveConcourseAuth(forceRefresh);
+    const { headers } = await resolveConcourseAuth(cfg, forceRefresh);
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
@@ -509,7 +593,7 @@ async function concourseJson<T>(
     return await attempt(false);
   } catch (err) {
     if (err instanceof OnPremHttpError && err.status === 401) {
-      cachedPasswordToken = null;
+      passwordTokenCache.delete(`${cfg.baseUrl}:${cfg.username}`);
       return await attempt(true);
     }
     throw err;
@@ -519,12 +603,13 @@ async function concourseJson<T>(
 async function concourseReadBuildEventsStream(
   buildId: number,
   timeoutMs = 10_000,
+  instance?: string,
 ): Promise<string> {
-  const cfg = getConcourseEnv();
+  const cfg = getConcourseEnv(instance);
   const targetUrl = `${cfg.baseUrl}/api/v1/builds/${buildId}/events`;
 
   const attempt = async (forceRefresh: boolean) => {
-    const { headers } = await resolveConcourseAuth(forceRefresh);
+    const { headers } = await resolveConcourseAuth(cfg, forceRefresh);
     headers.Accept = 'text/event-stream';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -564,17 +649,17 @@ async function concourseReadBuildEventsStream(
     return await attempt(false);
   } catch (err) {
     if (err instanceof OnPremHttpError && err.status === 401) {
-      cachedPasswordToken = null;
+      passwordTokenCache.delete(`${cfg.baseUrl}:${cfg.username}`);
       return await attempt(true);
     }
     throw err;
   }
 }
 
-function resolveTeam(explicitTeam?: string): string {
+function resolveTeam(explicitTeam?: string, instance?: string): string {
   const cleaned = explicitTeam?.trim();
   if (cleaned) return cleaned;
-  return getConcourseEnv().defaultTeam;
+  return getConcourseEnv(instance).defaultTeam;
 }
 
 export function createConcourseServer(): McpServer {
@@ -583,20 +668,52 @@ export function createConcourseServer(): McpServer {
     version: '0.1.0',
   });
 
+  const instanceParam = z
+    .string()
+    .optional()
+    .describe('Hedef Concourse ortam/instance adı (boşsa varsayılan; list_instances ile listelenebilir)');
+
   server.tool(
-    'get_info',
-    'Concourse sunucu sürümünü (örn: 8.3.4), worker sürümünü, aktif team ve kimlik doğrulama durumunu getirir (read).',
+    'list_instances',
+    'Tanımlı Concourse CI/CD ortamlarını / instance profillerini listeler (read).',
     {},
     async () => {
       try {
-        const cfg = getConcourseEnv();
-        const auth = await resolveConcourseAuth();
+        const instances = loadConcourseInstances();
+        return okResult({
+          count: instances.length,
+          instances: instances.map((i) => ({
+            name: i.name,
+            baseUrl: i.baseUrl,
+            defaultTeam: i.defaultTeam,
+            description: i.description,
+            isDefault: Boolean(i.isDefault),
+            flyTarget: i.flyTarget || undefined,
+          })),
+        });
+      } catch (err) {
+        return errorResult(`Concourse list_instances hatası: ${formatError(err)}`);
+      }
+    },
+  );
+
+  server.tool(
+    'get_info',
+    'Concourse sunucu sürümünü (örn: 8.3.4), worker sürümünü, aktif team ve kimlik doğrulama durumunu getirir (read).',
+    {
+      instance: instanceParam,
+    },
+    async ({ instance }) => {
+      try {
+        const cfg = getConcourseEnv(instance);
+        const auth = await resolveConcourseAuth(cfg);
         const info = await concourseJson<{
           version?: string;
           worker_version?: string;
           external_url?: string;
-        }>('/api/v1/info', { contextLabel: 'Concourse Info' });
+        }>('/api/v1/info', { instance, contextLabel: 'Concourse Info' });
         return okResult({
+          instance: cfg.name,
           baseUrl: cfg.baseUrl,
           defaultTeam: auth.flyrcTeam || cfg.defaultTeam,
           authSource: auth.source,
@@ -611,14 +728,17 @@ export function createConcourseServer(): McpServer {
   server.tool(
     'list_teams',
     'Concourse üzerindeki tüm takımları listeler (read).',
-    {},
-    async () => {
+    {
+      instance: instanceParam,
+    },
+    async ({ instance }) => {
       try {
+        const cfg = getConcourseEnv(instance);
         const teams = await concourseJson<Array<{ id: number; name: string }>>(
           '/api/v1/teams',
-          { contextLabel: 'Concourse Teams' },
+          { instance, contextLabel: 'Concourse Teams' },
         );
-        return okResult({ count: teams.length, teams });
+        return okResult({ instance: cfg.name, count: teams.length, teams });
       } catch (err) {
         return errorResult(formatError(err));
       }
@@ -629,6 +749,7 @@ export function createConcourseServer(): McpServer {
     'list_pipelines',
     'Concourse pipeline larını listeler; uygulama adına göre arama, arşiv/duraklatma durumu ve son güncellenme zamanını döner (read).',
     {
+      instance: instanceParam,
       team: z.string().optional().describe('Team adı (boşsa CONCOURSE_TEAM veya main)'),
       all_teams: z.boolean().default(false).describe('True ise tüm takımlardaki pipeline ları getirir'),
       search: z.string().optional().describe('Pipeline adında filtreleme (örn: payment-api)'),
@@ -636,13 +757,15 @@ export function createConcourseServer(): McpServer {
       only_paused: z.boolean().default(false).describe('Sadece duraklatılmış pipeline ları getir'),
       limit: z.number().int().min(1).max(200).default(100),
     },
-    async ({ team, all_teams, search, include_archived, only_paused, limit }) => {
+    async ({ instance, team, all_teams, search, include_archived, only_paused, limit }) => {
       try {
-        const resolvedTeam = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const resolvedTeam = resolveTeam(team, instance);
         const apiPath = all_teams
           ? '/api/v1/pipelines'
           : `/api/v1/teams/${encodeURIComponent(resolvedTeam)}/pipelines`;
         const all = await concourseJson<ConcoursePipelineRaw[]>(apiPath, {
+          instance,
           contextLabel: 'Concourse Pipelines',
         });
         const searchLow = search?.trim().toLowerCase() ?? '';
@@ -664,7 +787,7 @@ export function createConcourseServer(): McpServer {
             last_updated: formatUnixTimestamp(p.last_updated),
             ...(p.instance_vars ? { instance_vars: p.instance_vars } : {}),
           }));
-        return okResult({ count: filtered.length, pipelines: filtered });
+        return okResult({ instance: cfg.name, count: filtered.length, pipelines: filtered });
       } catch (err) {
         return errorResult(formatError(err));
       }
@@ -675,13 +798,15 @@ export function createConcourseServer(): McpServer {
     'get_pipeline_config',
     'Bir pipeline ın yapılandırmasını (job lar, resource lar, deploy akışı ve config versiyonu) getirir (read).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       team: z.string().optional().describe('Team adı (boşsa varsayılan team)'),
       instance_vars: z.record(z.unknown()).optional().describe('Varsa instanced pipeline değişkenleri'),
     },
-    async ({ pipeline, team, instance_vars }) => {
+    async ({ instance, pipeline, team, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const cfgResp = await concourseJson<{
           config?: {
             jobs?: Array<{ name: string; plan?: unknown[] }>;
@@ -690,11 +815,13 @@ export function createConcourseServer(): McpServer {
           };
           version?: string;
         }>(`/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/config`, {
+          instance,
           instanceVars: instance_vars,
           contextLabel: 'Concourse Pipeline Config',
         });
         const config = cfgResp.config ?? {};
         return okResult({
+          instance: cfg.name,
           team: t,
           pipeline,
           config_version: cfgResp.version,
@@ -715,18 +842,21 @@ export function createConcourseServer(): McpServer {
     'list_jobs',
     'Bir pipeline içindeki tüm job ları, son tamamlanan build durumunu/zamanını ve aktif çalışan build i listeler (read).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       team: z.string().optional().describe('Team adı'),
       instance_vars: z.record(z.unknown()).optional(),
     },
-    async ({ pipeline, team, instance_vars }) => {
+    async ({ instance, pipeline, team, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const jobs = await concourseJson<ConcourseJobRaw[]>(
           `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/jobs`,
-          { instanceVars: instance_vars, contextLabel: 'Concourse Jobs' },
+          { instance, instanceVars: instance_vars, contextLabel: 'Concourse Jobs' },
         );
         return okResult({
+          instance: cfg.name,
           team: t,
           pipeline,
           count: jobs.length,
@@ -757,6 +887,7 @@ export function createConcourseServer(): McpServer {
     'list_job_builds',
     'Belirli bir job ın geçmiş build listesini (durum, başlangıç/bitiş zamanı, süre, tetikleyen) getirir (read).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       job: z.string().describe('Job adı (örn: deploy-prod)'),
       team: z.string().optional().describe('Team adı'),
@@ -767,17 +898,19 @@ export function createConcourseServer(): McpServer {
       limit: z.number().int().min(1).max(100).default(25),
       instance_vars: z.record(z.unknown()).optional(),
     },
-    async ({ pipeline, job, team, status_filter, limit, instance_vars }) => {
+    async ({ instance, pipeline, job, team, status_filter, limit, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const builds = await concourseJson<ConcourseBuildSummaryRaw[]>(
           `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/jobs/${encodeURIComponent(job)}/builds?limit=${limit}`,
-          { instanceVars: instance_vars, contextLabel: 'Concourse Job Builds' },
+          { instance, instanceVars: instance_vars, contextLabel: 'Concourse Job Builds' },
         );
         const filtered = builds
           .filter((b) => !status_filter || b.status === status_filter)
           .map((b) => summarizeBuild(b));
         return okResult({
+          instance: cfg.name,
           team: t,
           pipeline,
           job,
@@ -794,6 +927,7 @@ export function createConcourseServer(): McpServer {
     'list_recent_builds',
     'Takım veya tüm Concourse genelinde son build/deployment geçmişini listeler; hangi uygulama ne zaman taşındı kontrol etmek için idealdir (read).',
     {
+      instance: instanceParam,
       team: z.string().optional().describe('Team adı (boşsa varsayılan team)'),
       all_teams: z.boolean().default(false).describe('True ise tüm takımlardaki build leri listeler'),
       pipeline_filter: z.string().optional().describe('Pipeline adında parça eşleşmesi (örn: payment-api)'),
@@ -804,13 +938,15 @@ export function createConcourseServer(): McpServer {
       since_hours: z.number().positive().optional().describe('Sadece son N saat içindeki build leri filtrele'),
       limit: z.number().int().min(1).max(200).default(50),
     },
-    async ({ team, all_teams, pipeline_filter, job_filter, status_filter, since_hours, limit }) => {
+    async ({ instance, team, all_teams, pipeline_filter, job_filter, status_filter, since_hours, limit }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const apiPath = all_teams
           ? `/api/v1/builds?limit=${limit}`
           : `/api/v1/teams/${encodeURIComponent(t)}/builds?limit=${limit}`;
         const builds = await concourseJson<ConcourseBuildSummaryRaw[]>(apiPath, {
+          instance,
           contextLabel: 'Concourse Recent Builds',
         });
 
@@ -832,6 +968,7 @@ export function createConcourseServer(): McpServer {
           .map((b) => summarizeBuild(b));
 
         return okResult({
+          instance: cfg.name,
           scope: all_teams ? 'all_teams' : t,
           count: filtered.length,
           builds: filtered,
@@ -846,13 +983,16 @@ export function createConcourseServer(): McpServer {
     'get_build_details',
     'Belirli bir build ID nin detaylarını ve kullandığı input/output resource versiyonlarını/metadata sını (hangi versiyon/commit/tag taşındı) getirir (read).',
     {
+      instance: instanceParam,
       build_id: z.number().int().positive().describe('Concourse build ID (sayısal)'),
       include_plan: z.boolean().default(false).describe('True ise build step planını da getirir'),
     },
-    async ({ build_id, include_plan }) => {
+    async ({ instance, build_id, include_plan }) => {
       try {
+        const cfg = getConcourseEnv(instance);
         const [build, resources, plan] = await Promise.all([
           concourseJson<ConcourseBuildSummaryRaw>(`/api/v1/builds/${build_id}`, {
+            instance,
             contextLabel: 'Concourse Build Details',
           }),
           concourseJson<{
@@ -871,16 +1011,19 @@ export function createConcourseServer(): McpServer {
               metadata?: Array<{ name: string; value: string }>;
             }>;
           }>(`/api/v1/builds/${build_id}/resources`, {
+            instance,
             contextLabel: 'Concourse Build Resources',
           }),
           include_plan
             ? concourseJson<unknown>(`/api/v1/builds/${build_id}/plan`, {
+                instance,
                 contextLabel: 'Concourse Build Plan',
               }).catch(() => null)
             : Promise.resolve(null),
         ]);
 
         return okResult({
+          instance: cfg.name,
           build: summarizeBuild(build),
           inputs: resources.inputs ?? [],
           outputs: resources.outputs ?? [],
@@ -896,15 +1039,18 @@ export function createConcourseServer(): McpServer {
     'get_build_logs',
     'Belirli bir build ID nin konsol çıktısını (SSE events akışından metne çevrilmiş) getirir (read).',
     {
+      instance: instanceParam,
       build_id: z.number().int().positive().describe('Concourse build ID'),
       max_chars: z.number().int().min(1000).max(60_000).default(24_000),
       timeout_ms: z.number().int().min(1000).max(60_000).default(10_000),
     },
-    async ({ build_id, max_chars, timeout_ms }) => {
+    async ({ instance, build_id, max_chars, timeout_ms }) => {
       try {
-        const rawSse = await concourseReadBuildEventsStream(build_id, timeout_ms);
+        const cfg = getConcourseEnv(instance);
+        const rawSse = await concourseReadBuildEventsStream(build_id, timeout_ms, instance);
         const parsed = parseConcourseBuildEventsSse(rawSse, max_chars);
         return okResult({
+          instance: cfg.name,
           build_id,
           ...parsed,
         });
@@ -918,18 +1064,21 @@ export function createConcourseServer(): McpServer {
     'list_resources',
     'Bir pipeline içindeki tüm resource ları (git repo, docker image, helm/release, s3 vb.), pin edilmiş versiyonları ve check hatalarını listeler (read).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       team: z.string().optional().describe('Team adı'),
       instance_vars: z.record(z.unknown()).optional(),
     },
-    async ({ pipeline, team, instance_vars }) => {
+    async ({ instance, pipeline, team, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const resources = await concourseJson<ConcourseResourceRaw[]>(
           `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/resources`,
-          { instanceVars: instance_vars, contextLabel: 'Concourse Resources' },
+          { instance, instanceVars: instance_vars, contextLabel: 'Concourse Resources' },
         );
         return okResult({
+          instance: cfg.name,
           team: t,
           pipeline,
           count: resources.length,
@@ -953,6 +1102,7 @@ export function createConcourseServer(): McpServer {
     'get_resource_versions',
     'Bir resource un versiyon geçmişini ve opsiyonel olarak seçili versiyonun hangi job/build lere girdi veya çıktı olduğunu getirir (read).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       resource: z.string().describe('Resource adı (örn: app-image, release-tag, git-repo)'),
       team: z.string().optional().describe('Team adı'),
@@ -966,6 +1116,7 @@ export function createConcourseServer(): McpServer {
       instance_vars: z.record(z.unknown()).optional(),
     },
     async ({
+      instance,
       pipeline,
       resource,
       team,
@@ -974,11 +1125,12 @@ export function createConcourseServer(): McpServer {
       instance_vars,
     }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const baseResPath = `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/resources/${encodeURIComponent(resource)}`;
         const versions = await concourseJson<ConcourseResourceVersionRaw[]>(
           `${baseResPath}/versions?limit=${limit}`,
-          { instanceVars: instance_vars, contextLabel: 'Concourse Resource Versions' },
+          { instance, instanceVars: instance_vars, contextLabel: 'Concourse Resource Versions' },
         );
 
         let versionUsage: {
@@ -991,11 +1143,11 @@ export function createConcourseServer(): McpServer {
           const [inputTo, outputOf] = await Promise.all([
             concourseJson<ConcourseBuildSummaryRaw[]>(
               `${baseResPath}/versions/${include_builds_for_version_id}/input_to`,
-              { instanceVars: instance_vars, contextLabel: 'Concourse Version InputTo' },
+              { instance, instanceVars: instance_vars, contextLabel: 'Concourse Version InputTo' },
             ),
             concourseJson<ConcourseBuildSummaryRaw[]>(
               `${baseResPath}/versions/${include_builds_for_version_id}/output_of`,
-              { instanceVars: instance_vars, contextLabel: 'Concourse Version OutputOf' },
+              { instance, instanceVars: instance_vars, contextLabel: 'Concourse Version OutputOf' },
             ),
           ]);
           versionUsage = {
@@ -1006,6 +1158,7 @@ export function createConcourseServer(): McpServer {
         }
 
         return okResult({
+          instance: cfg.name,
           team: t,
           pipeline,
           resource,
@@ -1023,23 +1176,26 @@ export function createConcourseServer(): McpServer {
     'trigger_job',
     'Bir Concourse job ını manuel olarak tetikler ve yeni build başlatır (write).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       job: z.string().describe('Job adı'),
       team: z.string().optional().describe('Team adı'),
       instance_vars: z.record(z.unknown()).optional(),
     },
-    async ({ pipeline, job, team, instance_vars }) => {
+    async ({ instance, pipeline, job, team, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const build = await concourseJson<ConcourseBuildSummaryRaw>(
           `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/jobs/${encodeURIComponent(job)}/builds`,
           {
+            instance,
             method: 'POST',
             instanceVars: instance_vars,
             contextLabel: 'Concourse Trigger Job',
           },
         );
-        return okResult({ ok: true, build: summarizeBuild(build) });
+        return okResult({ ok: true, instance: cfg.name, build: summarizeBuild(build) });
       } catch (err) {
         return errorResult(formatError(err));
       }
@@ -1050,15 +1206,18 @@ export function createConcourseServer(): McpServer {
     'abort_build',
     'Çalışmakta olan veya bekleyen bir Concourse build ini iptal eder (write).',
     {
+      instance: instanceParam,
       build_id: z.number().int().positive().describe('İptal edilecek build ID'),
     },
-    async ({ build_id }) => {
+    async ({ instance, build_id }) => {
       try {
+        const cfg = getConcourseEnv(instance);
         await concourseJson<unknown>(`/api/v1/builds/${build_id}/abort`, {
+          instance,
           method: 'PUT',
           contextLabel: 'Concourse Abort Build',
         });
-        return okResult({ ok: true, build_id, status: 'aborted' });
+        return okResult({ ok: true, instance: cfg.name, build_id, status: 'aborted' });
       } catch (err) {
         return errorResult(formatError(err));
       }
@@ -1069,24 +1228,27 @@ export function createConcourseServer(): McpServer {
     'set_pipeline_paused',
     'Bir Concourse pipeline ını duraklatır (pause) veya devam ettirir (unpause) (write).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       paused: z.boolean().describe('true = pause, false = unpause'),
       team: z.string().optional().describe('Team adı'),
       instance_vars: z.record(z.unknown()).optional(),
     },
-    async ({ pipeline, paused, team, instance_vars }) => {
+    async ({ instance, pipeline, paused, team, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const action = paused ? 'pause' : 'unpause';
         await concourseJson<unknown>(
           `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/${action}`,
           {
+            instance,
             method: 'PUT',
             instanceVars: instance_vars,
             contextLabel: 'Concourse Pipeline Pause',
           },
         );
-        return okResult({ ok: true, team: t, pipeline, paused });
+        return okResult({ ok: true, instance: cfg.name, team: t, pipeline, paused });
       } catch (err) {
         return errorResult(formatError(err));
       }
@@ -1097,25 +1259,28 @@ export function createConcourseServer(): McpServer {
     'set_job_paused',
     'Bir Concourse job ını duraklatır (pause) veya devam ettirir (unpause) (write).',
     {
+      instance: instanceParam,
       pipeline: z.string().describe('Pipeline adı'),
       job: z.string().describe('Job adı'),
       paused: z.boolean().describe('true = pause, false = unpause'),
       team: z.string().optional().describe('Team adı'),
       instance_vars: z.record(z.unknown()).optional(),
     },
-    async ({ pipeline, job, paused, team, instance_vars }) => {
+    async ({ instance, pipeline, job, paused, team, instance_vars }) => {
       try {
-        const t = resolveTeam(team);
+        const cfg = getConcourseEnv(instance);
+        const t = resolveTeam(team, instance);
         const action = paused ? 'pause' : 'unpause';
         await concourseJson<unknown>(
           `/api/v1/teams/${encodeURIComponent(t)}/pipelines/${encodeURIComponent(pipeline)}/jobs/${encodeURIComponent(job)}/${action}`,
           {
+            instance,
             method: 'PUT',
             instanceVars: instance_vars,
             contextLabel: 'Concourse Job Pause',
           },
         );
-        return okResult({ ok: true, team: t, pipeline, job, paused });
+        return okResult({ ok: true, instance: cfg.name, team: t, pipeline, job, paused });
       } catch (err) {
         return errorResult(formatError(err));
       }
