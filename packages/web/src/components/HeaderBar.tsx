@@ -1,5 +1,5 @@
 import type { ApprovalMode, ModelOption } from '@by-assistant/shared';
-import { AlertTriangle, Cpu, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { AlertTriangle, Cpu, LayoutGrid, Maximize2, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 
 interface HeaderBarProps {
   modelOptions: ModelOption[];
@@ -7,6 +7,8 @@ interface HeaderBarProps {
   litellmConfigured: boolean;
   copilotAvailable: boolean;
   approvalMode: ApprovalMode;
+  splitPaneCount?: number;
+  onResetSinglePane?: () => void;
   onChangeModel: (model: string) => void;
   onChangeApprovalMode: (mode: ApprovalMode) => void;
 }
@@ -17,6 +19,8 @@ export function HeaderBar({
   litellmConfigured,
   copilotAvailable,
   approvalMode,
+  splitPaneCount = 1,
+  onResetSinglePane,
   onChangeModel,
   onChangeApprovalMode,
 }: HeaderBarProps) {
@@ -86,10 +90,29 @@ export function HeaderBar({
         )}
       </div>
 
-      <div
-        className="flex items-center gap-2"
-        title="Okuma araçları her zaman otomatik çalışır. Yazma işlemleri (dosya düzenleme, Jira kart/yorum, git clone/exec) seçilen moda göre onay ister."
-      >
+      <div className="flex flex-wrap items-center gap-3">
+        {splitPaneCount > 1 && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-xs text-cyan-200">
+            <LayoutGrid className="h-3.5 w-3.5 text-cyan-400" />
+            <span className="font-medium">{splitPaneCount}/4 Ekran</span>
+            {onResetSinglePane && (
+              <button
+                type="button"
+                onClick={onResetSinglePane}
+                title="Tek ekrana dön"
+                className="ml-1 inline-flex items-center gap-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[11px] text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              >
+                <Maximize2 className="h-3 w-3" />
+                Tek Ekran
+              </button>
+            )}
+          </div>
+        )}
+
+        <div
+          className="flex items-center gap-2"
+          title="Okuma araçları her zaman otomatik çalışır. Yazma işlemleri (dosya düzenleme, Jira kart/yorum, git clone/exec) seçilen moda göre onay ister."
+        >
         <span className="text-xs text-slate-400">Yazma Onayı:</span>
         <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
           <button
@@ -117,6 +140,7 @@ export function HeaderBar({
             Otomatik
           </button>
         </div>
+      </div>
       </div>
     </header>
   );
