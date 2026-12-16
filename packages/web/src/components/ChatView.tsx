@@ -1,6 +1,6 @@
-import type { ChatMessage, ToolCallTrace } from '@by-assistant/shared';
-import { Send, Sparkles, Square } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import type { ChatMessage, PromptTemplate, ToolCallTrace } from '@by-assistant/shared';
+import { BookmarkCheck, PenLine, Plus, Search, Send, Sparkles, Square } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MessageBubble } from './MessageBubble.js';
 
 interface ChatViewProps {
@@ -11,6 +11,8 @@ interface ChatViewProps {
   isBusy: boolean;
   errorBanner: string | null;
   compact?: boolean;
+  templates?: PromptTemplate[];
+  onOpenTemplatesModal?: () => void;
   onSendMessage: (text: string) => void;
   onStopRun: () => void;
   onApprovalDecision: (
@@ -50,11 +52,16 @@ export function ChatView({
   isBusy,
   errorBanner,
   compact = false,
+  templates = [],
+  onOpenTemplatesModal,
   onSendMessage,
   onStopRun,
   onApprovalDecision,
 }: ChatViewProps) {
   const [draftsByConv, setDraftsByConv] = useState<Record<string, string>>({});
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const templateMenuRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const prevConvIdRef = useRef<string | null>(conversationId);
   const needsInstantScrollRef = useRef(true);
@@ -65,6 +72,49 @@ export function ChatView({
   const setInput = (next: string) => {
     setDraftsByConv((prev) => ({ ...prev, [draftKey]: next }));
   };
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTemplateMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [templateMenuOpen]);
+
+  const filteredTemplates = templates.filter((tpl) => {
+    const q = templateSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      tpl.title.toLowerCase().includes(q) ||
+      tpl.prompt.toLowerCase().includes(q) ||
+      (tpl.category ?? '').toLowerCase().includes(q)
+    );
+  });
+
+  const starterCards =
+    templates.length > 0
+      ? templates.slice(0, 6).map((t) => ({
+          id: t.id,
+          title: t.title,
+          category: t.category,
+          prompt: t.prompt,
+        }))
+      : STARTER_PROMPTS.map((s) => ({
+          id: s.title,
+          title: s.title,
+          category: undefined,
+          prompt: s.prompt,
+        }));
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
@@ -131,15 +181,22 @@ export function ChatView({
               </div>
 
               <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'gap-3 sm:grid-cols-2'}`}>
-                {STARTER_PROMPTS.map((item) => (
+                {starterCards.map((item) => (
                   <button
-                    key={item.title}
+                    key={item.id}
                     type="button"
                     onClick={() => onSendMessage(item.prompt)}
                     className={`rounded-xl border border-slate-800 bg-slate-900/70 text-left transition hover:border-cyan-500/40 hover:bg-slate-900 ${compact ? 'p-3' : 'p-4'}`}
                   >
-                    <div className="text-sm font-medium text-slate-100">{item.title}</div>
-                    <div className="mt-1 text-xs leading-relaxed text-slate-400">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-slate-100">{item.title}</span>
+                      {item.category && (
+                        <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                          {item.category}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-400">
                       {item.prompt}
                     </div>
                   </button>
@@ -183,8 +240,105 @@ export function ChatView({
       <div
         className={`border-t border-slate-800/80 bg-slate-950/95 ${compact ? 'px-3 py-2.5' : 'px-4 py-3 sm:px-8'}`}
       >
-        <div className={`mx-auto ${compact ? 'max-w-none' : 'max-w-4xl'}`}>
+        <div ref={templateMenuRef} className={`relative mx-auto ${compact ? 'max-w-none' : 'max-w-4xl'}`}>
+          {templateMenuOpen && (
+            <div className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-md overflow-hidden rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl">
+              <div className="flex items-center gap-2 border-b border-slate-800 px-3 py-2">
+                <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Şablon ara..."
+                  className="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none"
+                />
+                {onOpenTemplatesModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTemplateMenuOpen(false);
+                      onOpenTemplatesModal();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-cyan-300 transition hover:bg-slate-700"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Yönet
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-72 overflow-y-auto p-1.5">
+                {filteredTemplates.length === 0 ? (
+                  <div className="px-3 py-5 text-center text-xs text-slate-500">
+                    {templates.length === 0
+                      ? 'Henüz kayıtlı şablon yok.'
+                      : 'Aramayla eşleşen şablon bulunamadı.'}
+                  </div>
+                ) : (
+                  <ul className="space-y-1">
+                    {filteredTemplates.map((tpl) => (
+                      <li key={tpl.id} className="group relative">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setTemplateMenuOpen(false);
+                            setTemplateSearch('');
+                            isNearBottomRef.current = true;
+                            onSendMessage(tpl.prompt);
+                          }}
+                          className="w-full rounded-lg px-3 py-2 pr-9 text-left transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-xs font-semibold text-slate-100">
+                              {tpl.title}
+                            </span>
+                            {tpl.category && (
+                              <span className="shrink-0 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                                {tpl.category}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                            {tpl.prompt}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          title="Göndermeden metin kutusuna yapıştır"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInput(tpl.prompt);
+                            setTemplateMenuOpen(false);
+                            setTemplateSearch('');
+                          }}
+                          className="absolute right-1.5 top-2 rounded p-1 text-slate-500 opacity-0 transition hover:bg-slate-700 hover:text-slate-100 group-hover:opacity-100"
+                        >
+                          <PenLine className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-end gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-2 focus-within:border-cyan-500/60">
+            <button
+              type="button"
+              title="Hazır şablon seç ve hemen çalıştır"
+              onClick={() => setTemplateMenuOpen((open) => !open)}
+              className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
+                templateMenuOpen
+                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
+                  : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-slate-600 hover:text-white'
+              }`}
+            >
+              <BookmarkCheck className="h-3.5 w-3.5 text-cyan-400" />
+              {!compact && <span>Şablonlar</span>}
+            </button>
             <textarea
               rows={compact ? 1 : 2}
               value={input}

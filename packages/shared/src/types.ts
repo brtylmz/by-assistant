@@ -29,6 +29,14 @@ export interface UserNote {
   updatedAt: string;
 }
 
+export interface PromptTemplate {
+  id: string;
+  title: string;
+  category?: string;
+  prompt: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   systemPrompt: string;
   approvalMode: ApprovalMode;

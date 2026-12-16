@@ -7,6 +7,7 @@ import type {
   Conversation,
   ConversationSummary,
   NoteCategory,
+  PromptTemplate,
   UserNote,
 } from '@by-assistant/shared';
 import { getCopilotConfig, WORKSPACE_ROOT } from '../env.js';
@@ -51,12 +52,48 @@ function createStarterNotes(nowIso: string): UserNote[] {
   ];
 }
 
+function createStarterTemplates(nowIso: string): PromptTemplate[] {
+  return [
+    {
+      id: 'tpl-team-tickets',
+      title: 'Takım Jira Ticketlarını Getir',
+      category: 'Jira',
+      prompt:
+        'API Gateway takım filtresindeki açık Jira ticketlarını getir, öncelik ve duruma göre özetle.',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'tpl-my-issues',
+      title: 'Bana Atanmış İşler',
+      category: 'Jira',
+      prompt: 'Jira üzerinde bana atanmış açık kartları listele ve kısaca özetle.',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'tpl-opensearch-5xx',
+      title: 'OpenSearch 5xx Analizi',
+      category: 'OpenSearch',
+      prompt:
+        'OpenSearch üzerinde son 1 saatteki API Gateway 5xx hatalarını index mappingine bakarak analiz et.',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'tpl-influx-metrics',
+      title: 'InfluxDB Metriklerini Keşfet',
+      category: 'InfluxDB',
+      prompt: 'InfluxDB v1 üzerindeki mevcut measurementları ve temel şemayı listele.',
+      updatedAt: nowIso,
+    },
+  ];
+}
+
 interface PersistedConfig {
   settings: AppSettings;
   activeModelCustomized?: boolean;
   disabledMcpServers?: string[];
   copilotAllowedMcps?: string[];
   notes: UserNote[];
+  templates?: PromptTemplate[];
 }
 
 interface PersistedConversations {
@@ -107,6 +144,7 @@ export class DataStore {
       },
       disabledMcpServers: [],
       notes: createStarterNotes(nowIso),
+      templates: createStarterTemplates(nowIso),
     };
     this.conversations = [];
   }
@@ -138,6 +176,20 @@ export class DataStore {
           source: n.source === 'assistant' ? 'assistant' : 'user',
           pinned: Boolean(n.pinned),
         }));
+      }
+      if (Array.isArray(parsed.templates)) {
+        this.config.templates = parsed.templates
+          .filter(
+            (t): t is PromptTemplate =>
+              Boolean(t && typeof t.id === 'string' && typeof t.title === 'string' && typeof t.prompt === 'string'),
+          )
+          .map((t) => ({
+            id: t.id,
+            title: t.title.trim(),
+            category: typeof t.category === 'string' && t.category.trim() ? t.category.trim() : undefined,
+            prompt: t.prompt,
+            updatedAt: typeof t.updatedAt === 'string' ? t.updatedAt : new Date().toISOString(),
+          }));
       }
       if (Array.isArray(parsed.disabledMcpServers)) {
         this.config.disabledMcpServers = parsed.disabledMcpServers.filter(
@@ -309,6 +361,61 @@ export class DataStore {
     this.config.notes[idx] = updated;
     await this.atomicWrite(this.configPath, this.config);
     return updated;
+  }
+
+  listTemplates(): PromptTemplate[] {
+    return (this.config.templates ?? []).map((t) => ({ ...t }));
+  }
+
+  async createTemplate(input: {
+    title: string;
+    category?: string;
+    prompt: string;
+  }): Promise<PromptTemplate> {
+    const template: PromptTemplate = {
+      id: `tpl-${crypto.randomUUID().slice(0, 8)}`,
+      title: input.title.trim(),
+      category: input.category?.trim() || undefined,
+      prompt: input.prompt.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.config.templates = [...(this.config.templates ?? []), template];
+    await this.atomicWrite(this.configPath, this.config);
+    return template;
+  }
+
+  async updateTemplate(
+    id: string,
+    patch: Partial<Pick<PromptTemplate, 'title' | 'category' | 'prompt'>>,
+  ): Promise<PromptTemplate | null> {
+    const list = this.config.templates ?? [];
+    const idx = list.findIndex((t) => t.id === id);
+    if (idx === -1) return null;
+    const current = list[idx];
+    const updated: PromptTemplate = {
+      ...current,
+      title: typeof patch.title === 'string' ? patch.title.trim() : current.title,
+      category:
+        patch.category !== undefined
+          ? patch.category.trim() || undefined
+          : current.category,
+      prompt: typeof patch.prompt === 'string' ? patch.prompt.trim() : current.prompt,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [...list];
+    next[idx] = updated;
+    this.config.templates = next;
+    await this.atomicWrite(this.configPath, this.config);
+    return updated;
+  }
+
+  async deleteTemplate(id: string): Promise<boolean> {
+    const list = this.config.templates ?? [];
+    const before = list.length;
+    this.config.templates = list.filter((t) => t.id !== id);
+    if (this.config.templates.length === before) return false;
+    await this.atomicWrite(this.configPath, this.config);
+    return true;
   }
 
   async upsertNote(input: {

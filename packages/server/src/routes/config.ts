@@ -43,6 +43,18 @@ const UpdateNoteSchema = z.object({
   source: z.enum(['user', 'assistant']).optional(),
 });
 
+const CreateTemplateSchema = z.object({
+  title: z.string().min(1),
+  category: z.string().optional(),
+  prompt: z.string().min(1),
+});
+
+const UpdateTemplateSchema = z.object({
+  title: z.string().min(1).optional(),
+  category: z.string().optional(),
+  prompt: z.string().min(1).optional(),
+});
+
 export function createConfigRouter(dataStore: DataStore): Router {
   const router = Router();
 
@@ -140,6 +152,43 @@ export function createConfigRouter(dataStore: DataStore): Router {
     const deleted = await dataStore.deleteNote(req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'Not bulunamadı.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/templates', (_req, res) => {
+    res.json({ templates: dataStore.listTemplates() });
+  });
+
+  router.post('/templates', async (req, res) => {
+    const parsed = CreateTemplateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const template = await dataStore.createTemplate(parsed.data);
+    res.status(201).json({ template });
+  });
+
+  router.put('/templates/:id', async (req, res) => {
+    const parsed = UpdateTemplateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const template = await dataStore.updateTemplate(req.params.id, parsed.data);
+    if (!template) {
+      res.status(404).json({ error: 'Şablon bulunamadı.' });
+      return;
+    }
+    res.json({ template });
+  });
+
+  router.delete('/templates/:id', async (req, res) => {
+    const deleted = await dataStore.deleteTemplate(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Şablon bulunamadı.' });
       return;
     }
     res.json({ ok: true });

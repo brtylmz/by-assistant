@@ -7,6 +7,7 @@ import type {
   McpServerInfo,
   ModelOption,
   NoteCategory,
+  PromptTemplate,
   UserNote,
 } from '@by-assistant/shared';
 
@@ -128,6 +129,43 @@ export async function updateNote(
 
 export async function deleteNote(id: string): Promise<void> {
   await fetchJson(`/api/notes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function getTemplates(): Promise<PromptTemplate[]> {
+  const res = await fetchJson<{ templates: PromptTemplate[] }>('/api/templates');
+  return res.templates;
+}
+
+export async function createTemplate(input: {
+  title: string;
+  category?: string;
+  prompt: string;
+}): Promise<PromptTemplate> {
+  const res = await fetchJson<{ template: PromptTemplate }>('/api/templates', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.template;
+}
+
+export async function updateTemplate(
+  id: string,
+  patch: Partial<Pick<PromptTemplate, 'title' | 'category' | 'prompt'>>,
+): Promise<PromptTemplate> {
+  const res = await fetchJson<{ template: PromptTemplate }>(
+    `/api/templates/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    },
+  );
+  return res.template;
+}
+
+export async function deleteTemplate(id: string): Promise<void> {
+  await fetchJson(`/api/templates/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
 }

@@ -7,6 +7,7 @@ import type {
   McpServerInfo,
   ModelOption,
   NoteCategory,
+  PromptTemplate,
   UserNote,
 } from '@by-assistant/shared';
 import { Columns2, Loader2, Maximize2, ShieldAlert, X } from 'lucide-react';
@@ -15,14 +16,17 @@ import {
   cancelChatRun,
   createConversation,
   createNote,
+  createTemplate,
   deleteConversation,
   deleteNote,
+  deleteTemplate,
   getConversation,
   getConversations,
   getMcpServers,
   getModels,
   getNotes,
   getSettings,
+  getTemplates,
   reconnectMcpServer,
   setMcpCopilotAccess,
   streamChat,
@@ -31,6 +35,7 @@ import {
   toggleMcpServer,
   updateNote,
   updateSettings,
+  updateTemplate,
 } from './api.js';
 import {
   applyStreamEvent,
@@ -47,6 +52,7 @@ import { HeaderBar } from './components/HeaderBar.js';
 import { McpStatusModal } from './components/McpStatusModal.js';
 import { NotesPromptModal } from './components/NotesPromptModal.js';
 import { CONV_DRAG_MIME, Sidebar } from './components/Sidebar.js';
+import { TemplatesModal } from './components/TemplatesModal.js';
 import {
   closeSplitPane,
   createInitialSplitLayout,
@@ -78,9 +84,11 @@ export function App() {
   const [copilotAvailable, setCopilotAvailable] = useState(false);
   const [activeProvider, setActiveProvider] = useState<LlmProvider>('litellm');
   const [notes, setNotes] = useState<UserNote[]>([]);
+  const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
 
@@ -107,11 +115,12 @@ export function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [convs, cfg, modelInfo, notesList, mcpInfo] = await Promise.all([
+        const [convs, cfg, modelInfo, notesList, templatesList, mcpInfo] = await Promise.all([
           getConversations(),
           getSettings(),
           getModels(),
           getNotes(),
+          getTemplates(),
           getMcpServers(),
         ]);
         if (cancelled) return;
@@ -121,6 +130,7 @@ export function App() {
         setLitellmConfigured(modelInfo.configured);
         setCopilotAvailable(modelInfo.providers.copilot.available);
         setNotes(notesList);
+        setTemplates(templatesList);
         setServers(mcpInfo.servers);
         setActiveProvider(mcpInfo.activeProvider);
 
@@ -382,6 +392,7 @@ export function App() {
         runningConversationIds={runningConversationIds}
         approvalPendingConversationIds={approvalPendingConversationIds}
         activeNotesCount={notes.filter((n) => n.enabled).length}
+        templatesCount={templates.length}
         servers={servers}
         onSelectConversation={handleSelectConversation}
         onOpenInSplit={(id) => {
@@ -394,6 +405,7 @@ export function App() {
         }}
         onNewConversation={handleNewConversation}
         onDeleteConversation={handleDeleteConversation}
+        onOpenTemplatesModal={() => setTemplatesModalOpen(true)}
         onOpenNotesModal={() => setNotesModalOpen(true)}
         onOpenMcpModal={() => setMcpModalOpen(true)}
       />
@@ -543,6 +555,8 @@ export function App() {
                   isBusy={Boolean(paneRun)}
                   errorBanner={paneError}
                   compact={isSplitMode}
+                  templates={templates}
+                  onOpenTemplatesModal={() => setTemplatesModalOpen(true)}
                   onSendMessage={(text) => {
                     void handleSendMessage(paneConvId, paneIdx, text);
                   }}
@@ -585,6 +599,27 @@ export function App() {
           })}
         </div>
       </main>
+
+      <TemplatesModal
+        open={templatesModalOpen}
+        templates={templates}
+        onClose={() => setTemplatesModalOpen(false)}
+        onCreateTemplate={async (input) => {
+          await createTemplate(input);
+          setTemplates(await getTemplates());
+        }}
+        onUpdateTemplate={async (id, patch) => {
+          await updateTemplate(id, patch);
+          setTemplates(await getTemplates());
+        }}
+        onDeleteTemplate={async (id) => {
+          await deleteTemplate(id);
+          setTemplates(await getTemplates());
+        }}
+        onRunTemplate={(prompt) => {
+          void handleSendMessage(activeConvId, splitLayout.focusedIndex, prompt);
+        }}
+      />
 
       <NotesPromptModal
         open={notesModalOpen}

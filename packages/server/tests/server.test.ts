@@ -806,3 +806,75 @@ test('POST /api/chat handles parallel streams across two conversations without m
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Prompt templates CRUD persists in DataStore and works via /api/templates', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-tpl-'));
+  const store = new DataStore(tmpDir, 'gpt-4o');
+  await store.init();
+
+  const mcpManager = new McpManager([], store);
+  const app = createApp({ dataStore: store, mcpManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+  try {
+    const initialRes = await fetch(`${baseUrl}/api/templates`);
+    assert.equal(initialRes.status, 200);
+    const initialJson = (await initialRes.json()) as {
+      templates: Array<{ id: string; title: string; prompt: string }>;
+    };
+    assert.ok(initialJson.templates.length >= 1);
+
+    const createRes = await fetch(`${baseUrl}/api/templates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'UA2 Ticketlarını Getir',
+        category: 'Jira',
+        prompt: 'UA2 takımı altında açık filtresi ile olan kartları getir',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdJson = (await createRes.json()) as {
+      template: { id: string; title: string; category: string; prompt: string };
+    };
+    assert.equal(createdJson.template.title, 'UA2 Ticketlarını Getir');
+    assert.equal(createdJson.template.category, 'Jira');
+
+    const updateRes = await fetch(
+      `${baseUrl}/api/templates/${encodeURIComponent(createdJson.template.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'UA2 takımı altında yüksek öncelikli kartları getir',
+        }),
+      },
+    );
+    assert.equal(updateRes.status, 200);
+    const updatedJson = (await updateRes.json()) as { template: { prompt: string } };
+    assert.match(updatedJson.template.prompt, /yüksek öncelikli/);
+
+    // Verify persistence across reload
+    const reloaded = new DataStore(tmpDir, 'gpt-4o');
+    await reloaded.init();
+    const found = reloaded.listTemplates().find((t) => t.id === createdJson.template.id);
+    assert.ok(found);
+    assert.match(found.prompt, /yüksek öncelikli/);
+
+    const delRes = await fetch(
+      `${baseUrl}/api/templates/${encodeURIComponent(createdJson.template.id)}`,
+      { method: 'DELETE' },
+    );
+    assert.equal(delRes.status, 200);
+    assert.equal(
+      store.listTemplates().some((t) => t.id === createdJson.template.id),
+      false,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
