@@ -9,8 +9,10 @@ import { ApprovalManager } from '../src/agent/approvalManager.js';
 import {
   buildCopilotCliArgs,
   buildCopilotMcpConfigJson,
+  buildCopilotSpawnSpec,
   isCopilotPermissionDenied,
   parseCopilotJsonLine,
+  runCopilotCliTurn,
 } from '../src/agent/copilot.js';
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
 import { AgentOrchestrator } from '../src/agent/orchestrator.js';
@@ -19,7 +21,11 @@ import {
   selectNotesForContext,
 } from '../src/agent/promptBuilder.js';
 import { createApp } from '../src/app.js';
-import { getAgentRuntimeConfig, parseModelSelection } from '../src/env.js';
+import {
+  detectCopilotCli,
+  getAgentRuntimeConfig,
+  parseModelSelection,
+} from '../src/env.js';
 import { McpManager } from '../src/mcp/manager.js';
 import { DataStore } from '../src/store/dataStore.js';
 
@@ -557,25 +563,80 @@ test('Switching to Copilot model restricts on-prem MCP servers and supports per-
 
 test('Copilot CLI permission helpers build allow flags and detect interactive denials', () => {
   const safeArgs = buildCopilotCliArgs({
-    prompt: 'merhaba',
     model: 'gpt-5',
     allowAll: false,
   });
+  assert.equal(safeArgs.includes('-p'), false);
+  assert.equal(safeArgs.includes('--prompt'), false);
   assert.equal(safeArgs.includes('--allow-all-tools'), false);
   assert.equal(safeArgs.includes('--allow-all-paths'), false);
   assert.equal(safeArgs.includes('--allow-all-urls'), false);
 
   const fullArgs = buildCopilotCliArgs({
-    prompt: 'dosyayi oku',
     model: 'gpt-5',
     allowAll: true,
     tempConfigPath: '/tmp/mcp.json',
   });
+  assert.equal(fullArgs.includes('-p'), false);
+  assert.equal(fullArgs.includes('--prompt'), false);
   assert.ok(fullArgs.includes('--allow-all-tools'));
   assert.ok(fullArgs.includes('--allow-all-paths'));
   assert.ok(fullArgs.includes('--allow-all-urls'));
   assert.ok(fullArgs.includes('--additional-mcp-config'));
   assert.ok(fullArgs.includes('@/tmp/mcp.json'));
+
+  const cmdArgs = buildCopilotCliArgs({
+    model: 'gpt-5',
+    allowAll: true,
+    tempConfigPath: 'C:\\Temp Folder\\mcp config.json',
+  });
+  const winCmdSpec = buildCopilotSpawnSpec(
+    'C:\\Users\\Berat Yilmaz\\AppData\\Roaming\\npm\\copilot.cmd',
+    cmdArgs,
+    'win32',
+    'C:\\Windows\\System32\\cmd.exe',
+  );
+  assert.equal(winCmdSpec.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(winCmdSpec.windowsVerbatimArguments, true);
+  assert.deepEqual(winCmdSpec.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.match(
+    winCmdSpec.args[3],
+    /^""C:\\Users\\Berat Yilmaz\\AppData\\Roaming\\npm\\copilot\.cmd" .* "@C:\\Temp Folder\\mcp config\.json""$/,
+  );
+
+  const winExeSpec = buildCopilotSpawnSpec(
+    'C:\\Tools\\copilot.exe',
+    fullArgs,
+    'win32',
+  );
+  assert.equal(winExeSpec.command, 'C:\\Tools\\copilot.exe');
+  assert.deepEqual(winExeSpec.args, fullArgs);
+  assert.equal(winExeSpec.windowsVerbatimArguments, undefined);
+
+  const linuxSpec = buildCopilotSpawnSpec('/usr/local/bin/copilot', fullArgs, 'linux');
+  assert.equal(linuxSpec.command, '/usr/local/bin/copilot');
+  assert.deepEqual(linuxSpec.args, fullArgs);
+  assert.equal(linuxSpec.windowsVerbatimArguments, undefined);
+
+  assert.equal(
+    detectCopilotCli(
+      {},
+      () => 'C:\\Users\\user\\AppData\\Roaming\\npm\\copilot\r\nC:\\Users\\user\\AppData\\Roaming\\npm\\copilot.cmd\r\n',
+      'win32',
+    ),
+    'C:\\Users\\user\\AppData\\Roaming\\npm\\copilot.cmd',
+  );
+  assert.equal(
+    detectCopilotCli(
+      {},
+      () =>
+        'C:\\Users\\user\\AppData\\Roaming\\npm\\copilot\r\n' +
+        'C:\\Users\\user\\AppData\\Roaming\\npm\\copilot.cmd\r\n' +
+        'C:\\Users\\user\\AppData\\Local\\Programs\\copilot.exe\r\n',
+      'win32',
+    ),
+    'C:\\Users\\user\\AppData\\Local\\Programs\\copilot.exe',
+  );
 
   assert.equal(
     isCopilotPermissionDenied(
@@ -594,7 +655,8 @@ test('Copilot CLI triggers UI approval on permission denial in ask mode and retr
   const mockScript = `#!/usr/bin/env node
 import fs from 'node:fs';
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(invocationLogPath)}, JSON.stringify(args) + '\\n');
+const stdinText = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(${JSON.stringify(invocationLogPath)}, JSON.stringify({ args, stdin: stdinText }) + '\\n');
 const hasAll =
   args.includes('--allow-all-tools') &&
   args.includes('--allow-all-paths') &&
@@ -675,16 +737,106 @@ console.log(JSON.stringify({
     const logLines = (await fs.readFile(invocationLogPath, 'utf8'))
       .trim()
       .split(/\r?\n/)
-      .map((l) => JSON.parse(l) as string[]);
+      .map((l) => JSON.parse(l) as { args: string[]; stdin: string });
 
     assert.equal(logLines.length, 3);
-    assert.equal(logLines[0].includes('--allow-all-tools'), false);
-    assert.ok(logLines[1].includes('--allow-all-tools'));
-    assert.ok(logLines[1].includes('--allow-all-paths'));
-    assert.ok(logLines[1].includes('--allow-all-urls'));
-    assert.ok(logLines[2].includes('--allow-all-tools'));
-    assert.ok(logLines[2].includes('--allow-all-paths'));
-    assert.ok(logLines[2].includes('--allow-all-urls'));
+    for (const entry of logLines) {
+      assert.equal(entry.args.includes('-p'), false);
+      assert.equal(entry.args.includes('--prompt'), false);
+    }
+    assert.match(logLines[0].stdin, /workspace dışındaki dosyayı oku/);
+    assert.match(logLines[1].stdin, /workspace dışındaki dosyayı oku/);
+    assert.match(logLines[2].stdin, /tekrar dene/);
+    assert.equal(logLines[0].args.includes('--allow-all-tools'), false);
+    assert.ok(logLines[1].args.includes('--allow-all-tools'));
+    assert.ok(logLines[1].args.includes('--allow-all-paths'));
+    assert.ok(logLines[1].args.includes('--allow-all-urls'));
+    assert.ok(logLines[2].args.includes('--allow-all-tools'));
+    assert.ok(logLines[2].args.includes('--allow-all-paths'));
+    assert.ok(logLines[2].args.includes('--allow-all-urls'));
+  } finally {
+    if (prevCliPath === undefined) delete process.env.COPILOT_CLI_PATH;
+    else process.env.COPILOT_CLI_PATH = prevCliPath;
+    if (prevEnabled === undefined) delete process.env.COPILOT_ENABLED;
+    else process.env.COPILOT_ENABLED = prevEnabled;
+    if (prevAllowAll === undefined) delete process.env.COPILOT_ALLOW_ALL;
+    else process.env.COPILOT_ALLOW_ALL = prevAllowAll;
+
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Copilot CLI delivers large prompts (200KB+) via stdin without exceeding argv limits and handles early exit EPIPE safely', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-copilot-large-'));
+  const echoCliPath = path.join(tmpDir, 'mock-copilot-echo.mjs');
+  const failEarlyCliPath = path.join(tmpDir, 'mock-copilot-fail-early.mjs');
+
+  const echoScript = `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+if (args.includes('-p') || args.includes('--prompt')) {
+  console.error('unexpected -p/--prompt flag in argv');
+  process.exit(2);
+}
+if (args.join(' ').length >= 1024) {
+  console.error('argv too long: ' + args.join(' ').length);
+  process.exit(3);
+}
+const stdinText = fs.readFileSync(0, 'utf8');
+const hasSentinel = stdinText.includes('SENTINEL_END_MARKER_42');
+console.log(JSON.stringify({
+  type: 'assistant.message_delta',
+  data: { deltaContent: 'len=' + stdinText.length + ';sentinel=' + hasSentinel }
+}));
+`;
+
+  const failEarlyScript = `#!/usr/bin/env node
+process.stderr.write('Erken çıkış test hatası\\n');
+process.exit(1);
+`;
+
+  await fs.writeFile(echoCliPath, echoScript, 'utf8');
+  await fs.chmod(echoCliPath, 0o755);
+  await fs.writeFile(failEarlyCliPath, failEarlyScript, 'utf8');
+  await fs.chmod(failEarlyCliPath, 0o755);
+
+  const prevCliPath = process.env.COPILOT_CLI_PATH;
+  const prevEnabled = process.env.COPILOT_ENABLED;
+  const prevAllowAll = process.env.COPILOT_ALLOW_ALL;
+  process.env.COPILOT_ENABLED = 'true';
+  process.env.COPILOT_ALLOW_ALL = 'false';
+
+  const largeSystemPrompt = 'A'.repeat(120_000);
+  const largeUserMessage = `${'B'.repeat(90_000)} SENTINEL_END_MARKER_42`;
+
+  try {
+    process.env.COPILOT_CLI_PATH = echoCliPath;
+    const res = await runCopilotCliTurn({
+      model: 'gpt-5',
+      systemPrompt: largeSystemPrompt,
+      history: [{ role: 'user', content: largeUserMessage }],
+      mcpDefinitions: [],
+      allowAll: true,
+      emit: () => {},
+    });
+    const match = /^len=(\d+);sentinel=(true|false)$/.exec(res.content);
+    assert.ok(match, `unexpected mock output: ${res.content}`);
+    assert.ok(Number(match[1]) > 210_000, `expected >210000 chars over stdin, got ${match[1]}`);
+    assert.equal(match[2], 'true');
+
+    process.env.COPILOT_CLI_PATH = failEarlyCliPath;
+    await assert.rejects(
+      () =>
+        runCopilotCliTurn({
+          model: 'gpt-5',
+          systemPrompt: largeSystemPrompt,
+          history: [{ role: 'user', content: largeUserMessage }],
+          mcpDefinitions: [],
+          allowAll: true,
+          emit: () => {},
+        }),
+      /Erken çıkış test hatası/,
+    );
   } finally {
     if (prevCliPath === undefined) delete process.env.COPILOT_CLI_PATH;
     else process.env.COPILOT_CLI_PATH = prevCliPath;

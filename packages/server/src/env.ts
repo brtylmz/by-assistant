@@ -97,16 +97,32 @@ export function detectCopilotCli(
   env: NodeJS.ProcessEnv = process.env,
   execFn: (file: string, args: string[]) => string = (file, args) =>
     execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
   const custom = (env.COPILOT_CLI_PATH ?? '').trim();
   if (custom) {
     return custom;
   }
-  const cmd = process.platform === 'win32' ? 'where' : 'which';
+  const cmd = platform === 'win32' ? 'where' : 'which';
   try {
     const out = execFn(cmd, ['copilot']).trim();
-    const first = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
-    return first || null;
+    const candidates = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (candidates.length === 0) {
+      return null;
+    }
+    if (platform === 'win32') {
+      const preferredOrder = [/\.exe$/i, /\.cmd$/i, /\.bat$/i, /\.com$/i];
+      for (const pattern of preferredOrder) {
+        const match = candidates.find((c) => pattern.test(c));
+        if (match) return match;
+      }
+      const nonPs1 = candidates.find((c) => !/\.ps1$/i.test(c));
+      if (nonPs1) return nonPs1;
+    }
+    return candidates[0];
   } catch {
     return null;
   }

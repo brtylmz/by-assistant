@@ -63,7 +63,7 @@ function formatResultString(val: unknown): string | undefined {
 
 /**
  * Parses a single JSONL (or plain text fallback) line emitted by
- * `copilot -p ... --output-format json --silent`.
+ * `copilot --output-format json --silent` (prompt delivered over stdin).
  */
 export function parseCopilotJsonLine(rawLine: string): ParsedCopilotEvent {
   const line = rawLine.trim();
@@ -211,18 +211,18 @@ export function isCopilotPermissionDenied(text?: string | null): boolean {
 
 /**
  * Builds official GitHub Copilot CLI non-interactive arguments.
+ * Prompts are delivered via `stdin` (with `-p` / `--prompt` omitted completely,
+ * since Copilot CLI treats `-p -` as literal prompt text and ignores stdin when
+ * `-p` is present) to avoid Windows `ENAMETOOLONG` and POSIX `ARG_MAX` limits.
  * When `allowAll` is true, passes `--allow-all-tools`, `--allow-all-paths`,
  * and `--allow-all-urls` so tools, paths outside workspace, and URLs are approved cleanly.
  */
 export function buildCopilotCliArgs(params: {
-  prompt: string;
   model: string;
   allowAll: boolean;
   tempConfigPath?: string;
 }): string[] {
   const args: string[] = [
-    '-p',
-    params.prompt,
     '--model',
     params.model,
     '--output-format',
@@ -240,6 +240,40 @@ export function buildCopilotCliArgs(params: {
   }
 
   return args;
+}
+
+function quoteCmdArg(arg: string): string {
+  if (arg.length > 0 && /^[A-Za-z0-9_./:@=\\-]+$/.test(arg)) {
+    return arg;
+  }
+  const escaped = arg
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/, '$1$1');
+  return `"${escaped}"`;
+}
+
+export function buildCopilotSpawnSpec(
+  cliPath: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  comSpec: string = process.env.ComSpec || 'cmd.exe',
+): {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+} {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(cliPath)) {
+    const cmdLine = [cliPath, ...args].map(quoteCmdArg).join(' ');
+    return {
+      command: comSpec,
+      args: ['/d', '/s', '/c', `"${cmdLine}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    command: cliPath,
+    args,
+  };
 }
 
 function summarizeReason(text: string): string {
@@ -302,7 +336,6 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
   }
 
   const args = buildCopilotCliArgs({
-    prompt: combinedPrompt,
     model: params.model,
     allowAll: params.allowAll,
     tempConfigPath: hasMcps ? tempConfigPath : undefined,
@@ -311,7 +344,7 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
   const timeoutMs = getAgentRuntimeConfig().litellmTimeoutMs;
   const startedAt = Date.now();
   console.log(
-    `[copilot-cli] ${cliPath} --model ${params.model} | allowAll=${params.allowAll} | allowedMcps=[${params.mcpDefinitions.map((d) => d.id).join(',')}]`,
+    `[copilot-cli] ${cliPath} --model ${params.model} | allowAll=${params.allowAll} | promptChars=${combinedPrompt.length} | allowedMcps=[${params.mcpDefinitions.map((d) => d.id).join(',')}]`,
   );
 
   const toolCalls: ToolCallTrace[] = [];
@@ -323,11 +356,18 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(cliPath, args, {
+      if (params.signal?.aborted) {
+        reject(new Error('İşlem kullanıcı tarafından durduruldu.'));
+        return;
+      }
+
+      const spawnSpec = buildCopilotSpawnSpec(cliPath, args);
+      const child = spawn(spawnSpec.command, spawnSpec.args, {
         cwd: WORKSPACE_ROOT,
         env: { ...process.env },
-        shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(cliPath),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: false,
+        windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
 
       let stdoutBuffer = '';
@@ -344,7 +384,24 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
         else resolve();
       };
 
+      child.stdin?.on('error', (err: NodeJS.ErrnoException) => {
+        if (
+          err.code === 'EPIPE' ||
+          err.code === 'EOF' ||
+          err.code === 'ERR_STREAM_DESTROYED'
+        ) {
+          return;
+        }
+        finish(new Error(`Copilot CLI stdin yazma hatası: ${err.message}`));
+      });
+
+      child.once('spawn', () => {
+        if (settled) return;
+        child.stdin?.end(combinedPrompt, 'utf8');
+      });
+
       const onAbort = () => {
+        child.stdin?.destroy();
         child.kill('SIGTERM');
         setTimeout(() => {
           if (!child.killed) child.kill('SIGKILL');
@@ -352,13 +409,10 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
         finish(new Error('İşlem kullanıcı tarafından durduruldu.'));
       };
 
-      if (params.signal?.aborted) {
-        onAbort();
-        return;
-      }
       params.signal?.addEventListener('abort', onAbort, { once: true });
 
       const timer = setTimeout(() => {
+        child.stdin?.destroy();
         child.kill('SIGTERM');
         finish(new Error(`Copilot CLI yanıtı ${Math.round(timeoutMs / 1000)}s zaman aşımına uğradı.`));
       }, timeoutMs);
