@@ -1,14 +1,17 @@
 import type { ToolCallTrace } from '@by-assistant/shared';
 import {
   Ban,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Loader2,
   XCircle,
 } from 'lucide-react';
 import { useState } from 'react';
+import { summarizeToolCall } from '../workflowMap.js';
 
 interface ToolCallCardProps {
   toolCall: ToolCallTrace;
@@ -21,13 +24,21 @@ const SERVER_BADGE_STYLES: Record<string, string> = {
   gitlab: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
   concourse: 'bg-lime-500/15 text-lime-300 border-lime-500/30',
   opensearch: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-  influxdb: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+  influxdb: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   terminal: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
-  outlook: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  outlook: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
   browser: 'bg-pink-500/15 text-pink-300 border-pink-500/30',
-  desktop: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
-  copilot: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+  desktop: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+  copilot: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
   assistant: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+};
+
+const STATUS_LEFT_BORDER: Record<ToolCallTrace['status'], string> = {
+  running: 'border-l-2 border-l-emerald-400',
+  pending_approval: 'border-l-2 border-l-amber-400',
+  completed: 'border-l-2 border-l-emerald-500/60',
+  rejected: 'border-l-2 border-l-amber-500/60',
+  error: 'border-l-2 border-l-rose-500',
 };
 
 function formatResultPreview(text: string): string {
@@ -38,17 +49,37 @@ function formatResultPreview(text: string): string {
   }
 }
 
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        void navigator.clipboard.writeText(text).catch(() => {});
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1400);
+      }}
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+    >
+      {copied ? <Check className="h-2.5 w-2.5 text-emerald-400" /> : <Copy className="h-2.5 w-2.5" />}
+      {copied ? 'Kopyalandı' : 'Kopyala'}
+    </button>
+  );
+}
+
 export function ToolCallCard({ toolCall }: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false);
 
   const serverStyle =
     SERVER_BADGE_STYLES[toolCall.serverId] ??
     'bg-slate-700/40 text-slate-300 border-slate-600/40';
+  const summary = summarizeToolCall(toolCall);
 
   const statusIcon = (() => {
     switch (toolCall.status) {
       case 'running':
-        return <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />;
+        return <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />;
       case 'pending_approval':
         return <Clock className="h-3.5 w-3.5 text-amber-400" />;
       case 'completed':
@@ -60,29 +91,34 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
     }
   })();
 
+  const formattedArgs = JSON.stringify(toolCall.args, null, 2);
+  const formattedResult = toolCall.result ? formatResultPreview(toolCall.result) : '';
+
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-900/80 text-xs">
+    <div
+      className={`overflow-hidden rounded-lg border border-slate-800/90 bg-slate-900/75 text-xs transition hover:border-slate-700/90 ${STATUS_LEFT_BORDER[toolCall.status]}`}
+    >
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/50"
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/45"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
           )}
           <span
-            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${serverStyle}`}
+            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${serverStyle}`}
           >
             {toolCall.serverId}
           </span>
-          <code className="truncate font-mono text-xs font-medium text-slate-200">
+          <code className="shrink-0 font-mono text-[11px] font-medium text-slate-200">
             {toolCall.toolName}
           </code>
           <span
-            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+            className={`hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline ${
               toolCall.risk === 'write'
                 ? 'bg-amber-500/10 text-amber-300'
                 : 'bg-slate-800 text-slate-400'
@@ -90,12 +126,19 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
           >
             {toolCall.risk === 'write' ? 'WRITE' : 'READ'}
           </span>
+          {summary && (
+            <span className="hidden truncate text-[11px] text-slate-400 md:inline">
+              · {summary}
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           {typeof toolCall.durationMs === 'number' && (
             <span className="font-mono text-[11px] text-slate-500">
-              {toolCall.durationMs}ms
+              {toolCall.durationMs < 1000
+                ? `${toolCall.durationMs}ms`
+                : `${(toolCall.durationMs / 1000).toFixed(1)}s`}
             </span>
           )}
           {statusIcon}
@@ -103,33 +146,36 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
       </button>
 
       {expanded && (
-        <div className="space-y-2 border-t border-slate-800/80 bg-slate-950/60 p-3">
+        <div className="space-y-2.5 border-t border-slate-800/80 bg-slate-950/65 p-3">
           <div>
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              Parametreler
+            <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              <span>Parametreler</span>
+              <CopyButton text={formattedArgs} />
             </div>
-            <pre className="max-h-48 overflow-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-300">
-              {JSON.stringify(toolCall.args, null, 2)}
+            <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800/70 bg-slate-900 p-2 font-mono text-[11px] text-slate-300">
+              {formattedArgs}
             </pre>
           </div>
 
           {toolCall.result && (
             <div>
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-500/80">
-                Çıktı
+              <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-emerald-500/80">
+                <span>Çıktı</span>
+                <CopyButton text={formattedResult} />
               </div>
-              <pre className="max-h-72 overflow-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-300 whitespace-pre-wrap break-words">
-                {formatResultPreview(toolCall.result)}
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-800/70 bg-slate-900 p-2 font-mono text-[11px] text-slate-300">
+                {formattedResult}
               </pre>
             </div>
           )}
 
           {toolCall.error && (
             <div>
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-rose-400">
-                Hata / Reddetme
+              <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-rose-400">
+                <span>Hata / Reddetme</span>
+                <CopyButton text={toolCall.error} />
               </div>
-              <pre className="max-h-48 overflow-auto rounded border border-rose-500/20 bg-rose-950/30 p-2 font-mono text-[11px] text-rose-300 whitespace-pre-wrap break-words">
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-rose-950/30 p-2 font-mono text-[11px] text-rose-300">
                 {toolCall.error}
               </pre>
             </div>

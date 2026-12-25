@@ -9,12 +9,13 @@ import {
   Power,
   PowerOff,
   RefreshCw,
+  Search,
   Server,
   Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface McpStatusModalProps {
   open: boolean;
@@ -41,6 +42,16 @@ export function McpStatusModal({
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [togglingAll, setTogglingAll] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -49,6 +60,21 @@ export function McpStatusModal({
   const activeToolsCount = servers
     .filter((s) => s.availableForActiveProvider)
     .reduce((sum, s) => sum + s.tools.length, 0);
+
+  const normalizedSearch = searchQuery.trim().toLocaleLowerCase('tr-TR');
+  const filteredServers = normalizedSearch
+    ? servers.filter(
+        (s) =>
+          s.id.toLocaleLowerCase('tr-TR').includes(normalizedSearch) ||
+          s.label.toLocaleLowerCase('tr-TR').includes(normalizedSearch) ||
+          s.description.toLocaleLowerCase('tr-TR').includes(normalizedSearch) ||
+          s.tools.some(
+            (t) =>
+              t.name.toLocaleLowerCase('tr-TR').includes(normalizedSearch) ||
+              t.description.toLocaleLowerCase('tr-TR').includes(normalizedSearch),
+          ),
+      )
+    : servers;
 
   const handleReconnect = async (id: string) => {
     setReconnectingId(id);
@@ -78,14 +104,19 @@ export function McpStatusModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+    >
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <Server className="h-5 w-5 text-emerald-400" />
             <div>
               <h2 className="text-base font-semibold text-slate-100">
-                MCP Sunucuları & Araçlar
+                MCP Sunucuları &amp; Araçlar
               </h2>
               <p className="text-xs text-slate-400">
                 {availableCount}/{servers.length} aktif ({activeToolsCount} araç) · Sağlayıcı:{' '}
@@ -118,6 +149,7 @@ export function McpStatusModal({
             <button
               type="button"
               onClick={onClose}
+              aria-label="Kapat"
               className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
             >
               <X className="h-5 w-5" />
@@ -125,9 +157,35 @@ export function McpStatusModal({
           </div>
         </div>
 
+        <div className="flex items-center gap-2 border-b border-slate-800/80 bg-slate-950/60 px-5 py-2.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Sunucu veya araç ara (örn: jira, search_logs, clone)..."
+              className="w-full rounded-lg border border-slate-800 bg-slate-900 py-1.5 pl-8 pr-7 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Aramayı temizle"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <span className="shrink-0 text-[11px] text-slate-500">
+            {filteredServers.length} sunucu
+          </span>
+        </div>
+
         {activeProvider === 'copilot' && (
-          <div className="flex items-center gap-2.5 border-b border-violet-500/20 bg-violet-950/30 px-5 py-2.5 text-xs text-violet-200">
-            <Sparkles className="h-4 w-4 shrink-0 text-violet-400" />
+          <div className="flex items-center gap-2.5 border-b border-sky-500/20 bg-sky-950/25 px-5 py-2.5 text-xs text-sky-200">
+            <Sparkles className="h-4 w-4 shrink-0 text-sky-400" />
             <span>
               <strong>Copilot CLI Modu:</strong> Şirket içi on-prem araçlar (Jira, Confluence, GitLab, OpenSearch, InfluxDB, Outlook) güvenlik nedeniyle varsayılan olarak kapalıdır. İsterseniz kartların altındaki <strong>Copilot Erişimi</strong> kutusuyla tek tek açabilirsiniz.
             </span>
@@ -135,7 +193,12 @@ export function McpStatusModal({
         )}
 
         <div className="grid flex-1 gap-3 overflow-y-auto p-5 md:grid-cols-2">
-          {servers.map((s) => {
+          {filteredServers.length === 0 ? (
+            <div className="col-span-full rounded-xl border border-dashed border-slate-800 px-4 py-10 text-center text-xs text-slate-500">
+              &ldquo;{searchQuery}&rdquo; ile eşleşen MCP sunucusu veya araç bulunamadı.
+            </div>
+          ) : null}
+          {filteredServers.map((s) => {
             const isExpanded = expandedId === s.id;
             const isBusy = togglingId === s.id || togglingAll;
             const blockedByCopilot =

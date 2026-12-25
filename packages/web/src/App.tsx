@@ -10,7 +10,15 @@ import type {
   PromptTemplate,
   UserNote,
 } from '@by-assistant/shared';
-import { Columns2, Loader2, Maximize2, ShieldAlert, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Columns2,
+  Info,
+  Loader2,
+  Maximize2,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cancelChatRun,
@@ -47,6 +55,7 @@ import {
   startConversationRun,
   type MultiChatState,
 } from './chatState.js';
+import { AgentWorkflowMap } from './components/AgentWorkflowMap.js';
 import { ChatView } from './components/ChatView.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { McpStatusModal } from './components/McpStatusModal.js';
@@ -65,12 +74,29 @@ import {
   type SplitLayoutState,
 } from './splitLayout.js';
 
+const SIDEBAR_STORAGE_KEY = 'by-assistant:sidebar-collapsed';
+
+interface ToastState {
+  id: number;
+  message: string;
+  tone: 'info' | 'success' | 'error';
+}
+
 export function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [splitLayout, setSplitLayout] = useState<SplitLayoutState>(createInitialSplitLayout);
   const [draggingConvId, setDraggingConvId] = useState<string | null>(null);
   const [dragHoverPaneIndex, setDragHoverPaneIndex] = useState<number | null>(null);
   const [chatState, setChatState] = useState<MultiChatState>(createInitialMultiChatState);
+  const [viewMode, setViewMode] = useState<'chat' | 'map'>('chat');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [toast, setToast] = useState<ToastState | null>(null);
 
   const activeConvId = splitLayout.paneIds[splitLayout.focusedIndex] ?? null;
 
@@ -94,6 +120,47 @@ export function App() {
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const selectRequestSeqRef = useRef<Map<string, number>>(new Map());
+
+  const showToast = useCallback(
+    (message: string, tone: ToastState['tone'] = 'info') => {
+      setToast({ id: Date.now(), message, tone });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Global keyboard shortcuts: Alt+M toggles Chat <-> Map, Ctrl/Cmd+B toggles Sidebar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.altKey && (e.key === 'm' || e.key === 'M')) {
+        e.preventDefault();
+        setViewMode((v) => (v === 'chat' ? 'map' : 'chat'));
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'b' || e.key === 'B')) {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleSidebar]);
 
   const loadConversationMessages = useCallback(async (id: string) => {
     if (abortControllersRef.current.has(id)) {
@@ -164,6 +231,7 @@ export function App() {
 
   const handleOpenInSplit = async (id: string, targetPaneIndex?: number) => {
     setGlobalError(null);
+    setViewMode('chat');
     setSplitLayout((prev) => openConversationInSplit(prev, id, targetPaneIndex));
     setChatState((prev) => clearConversationError(prev, id));
     try {
@@ -176,31 +244,45 @@ export function App() {
 
   const handleNewConversation = async () => {
     setGlobalError(null);
-    const conv = await createConversation();
-    setSplitLayout((prev) => selectConversationInLayout(prev, conv.id));
-    setChatState((prev) => setConversationMessages(prev, conv.id, []));
-    setConversations(await getConversations());
+    try {
+      const conv = await createConversation();
+      setSplitLayout((prev) => selectConversationInLayout(prev, conv.id));
+      setChatState((prev) => setConversationMessages(prev, conv.id, []));
+      setConversations(await getConversations());
+      showToast('Yeni sohbet oluşturuldu.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGlobalError(msg);
+      showToast(msg, 'error');
+    }
   };
 
   const handleDeleteConversation = async (id: string) => {
-    const running = chatState.streamsByConv[id];
-    if (running?.runId) {
-      await cancelChatRun(running.runId).catch(() => {});
-    }
-    abortControllersRef.current.get(id)?.abort();
-    abortControllersRef.current.delete(id);
+    try {
+      const running = chatState.streamsByConv[id];
+      if (running?.runId) {
+        await cancelChatRun(running.runId).catch(() => {});
+      }
+      abortControllersRef.current.get(id)?.abort();
+      abortControllersRef.current.delete(id);
 
-    await deleteConversation(id);
-    setChatState((prev) => removeConversationState(prev, id));
+      await deleteConversation(id);
+      setChatState((prev) => removeConversationState(prev, id));
 
-    const updated = await getConversations();
-    setConversations(updated);
-    const fallbackId = updated.length > 0 ? updated[0].id : null;
-    const wasSinglePaneDeleted =
-      splitLayout.paneIds.length === 1 && splitLayout.paneIds[0] === id;
-    setSplitLayout((prev) => removeConversationFromLayout(prev, id, fallbackId));
-    if (wasSinglePaneDeleted && fallbackId) {
-      await loadConversationMessages(fallbackId);
+      const updated = await getConversations();
+      setConversations(updated);
+      const fallbackId = updated.length > 0 ? updated[0].id : null;
+      const wasSinglePaneDeleted =
+        splitLayout.paneIds.length === 1 && splitLayout.paneIds[0] === id;
+      setSplitLayout((prev) => removeConversationFromLayout(prev, id, fallbackId));
+      if (wasSinglePaneDeleted && fallbackId) {
+        await loadConversationMessages(fallbackId);
+      }
+      showToast('Sohbet silindi.', 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGlobalError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -212,10 +294,17 @@ export function App() {
     setGlobalError(null);
     let targetConvId = paneConvId;
     if (!targetConvId) {
-      const conv = await createConversation();
-      targetConvId = conv.id;
-      setSplitLayout((prev) => setPaneConversation(prev, paneIndex, targetConvId));
-      setConversations(await getConversations());
+      try {
+        const conv = await createConversation();
+        targetConvId = conv.id;
+        setSplitLayout((prev) => setPaneConversation(prev, paneIndex, targetConvId));
+        setConversations(await getConversations());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setGlobalError(msg);
+        showToast(msg, 'error');
+        return;
+      }
     }
 
     if (abortControllersRef.current.has(targetConvId)) {
@@ -332,6 +421,7 @@ export function App() {
     });
     if (switchToAuto) {
       setSettings((prev) => ({ ...prev, approvalMode: 'auto' }));
+      showToast('Otomatik onay modu etkinleştirildi.', 'info');
     }
   };
 
@@ -342,14 +432,33 @@ export function App() {
   }, []);
 
   const handleChangeModel = async (activeModel: string) => {
-    const updated = await updateSettings({ activeModel });
-    setSettings(updated);
-    await refreshMcp();
+    try {
+      const updated = await updateSettings({ activeModel });
+      setSettings(updated);
+      await refreshMcp();
+      showToast(`Model değiştirildi: ${activeModel}`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGlobalError(msg);
+      showToast(msg, 'error');
+    }
   };
 
   const handleChangeApprovalMode = async (approvalMode: ApprovalMode) => {
-    const updated = await updateSettings({ approvalMode });
-    setSettings(updated);
+    try {
+      const updated = await updateSettings({ approvalMode });
+      setSettings(updated);
+      showToast(
+        approvalMode === 'auto'
+          ? 'Yazma onayı: Otomatik mod.'
+          : 'Yazma onayı: Onay sor modu.',
+        'info',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGlobalError(msg);
+      showToast(msg, 'error');
+    }
   };
 
   const conversationTitles = useMemo(() => {
@@ -373,6 +482,23 @@ export function App() {
       ),
     [chatState.streamsByConv],
   );
+  const activeToolCallsCount = useMemo(
+    () =>
+      Object.values(chatState.streamsByConv).reduce(
+        (sum, run) =>
+          sum +
+          (run.streamingMessage.toolCalls ?? []).filter((tc) => tc.status === 'running')
+            .length,
+        0,
+      ),
+    [chatState.streamsByConv],
+  );
+
+  const activeNotesCount = notes.filter((n) => n.enabled).length;
+  const activeMessages = activeConvId ? (chatState.messagesByConv[activeConvId] ?? []) : [];
+  const activeRun = activeConvId ? chatState.streamsByConv[activeConvId] : undefined;
+  const activeError =
+    (activeConvId ? chatState.errorsByConv[activeConvId] : null) ?? globalError;
 
   const paneCount = splitLayout.paneIds.length;
   const isSplitMode = paneCount > 1;
@@ -386,12 +512,13 @@ export function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
       <Sidebar
+        collapsed={sidebarCollapsed}
         conversations={conversations}
         activeConversationId={activeConvId}
         openPaneIds={splitLayout.paneIds}
         runningConversationIds={runningConversationIds}
         approvalPendingConversationIds={approvalPendingConversationIds}
-        activeNotesCount={notes.filter((n) => n.enabled).length}
+        activeNotesCount={activeNotesCount}
         templatesCount={templates.length}
         servers={servers}
         onSelectConversation={handleSelectConversation}
@@ -403,8 +530,12 @@ export function App() {
           setDraggingConvId(null);
           setDragHoverPaneIndex(null);
         }}
-        onNewConversation={handleNewConversation}
-        onDeleteConversation={handleDeleteConversation}
+        onNewConversation={() => {
+          void handleNewConversation();
+        }}
+        onDeleteConversation={(id) => {
+          void handleDeleteConversation(id);
+        }}
         onOpenTemplatesModal={() => setTemplatesModalOpen(true)}
         onOpenNotesModal={() => setNotesModalOpen(true)}
         onOpenMcpModal={() => setMcpModalOpen(true)}
@@ -417,188 +548,278 @@ export function App() {
           litellmConfigured={litellmConfigured}
           copilotAvailable={copilotAvailable}
           approvalMode={settings.approvalMode}
+          viewMode={viewMode}
+          activeToolCallsCount={activeToolCallsCount}
+          runningRunsCount={runningConversationIds.size}
+          sidebarCollapsed={sidebarCollapsed}
           splitPaneCount={paneCount}
+          onToggleSidebar={toggleSidebar}
+          onChangeViewMode={setViewMode}
           onResetSinglePane={() =>
             setSplitLayout((prev) => maximizeSplitPane(prev, prev.focusedIndex))
           }
-          onChangeModel={handleChangeModel}
-          onChangeApprovalMode={handleChangeApprovalMode}
+          onChangeModel={(m) => {
+            void handleChangeModel(m);
+          }}
+          onChangeApprovalMode={(mode) => {
+            void handleChangeApprovalMode(mode);
+          }}
         />
 
-        <div
-          className={`grid min-h-0 flex-1 ${gridClass} ${isSplitMode ? 'gap-1.5 bg-slate-900/80 p-1.5' : ''}`}
-        >
-          {splitLayout.paneIds.map((paneConvId, paneIdx) => {
-            const paneMessages = paneConvId
-              ? (chatState.messagesByConv[paneConvId] ?? [])
-              : [];
-            const paneRun = paneConvId ? chatState.streamsByConv[paneConvId] : undefined;
-            const paneError =
-              (paneConvId ? chatState.errorsByConv[paneConvId] : null) ??
-              (paneIdx === splitLayout.focusedIndex ? globalError : null);
-            const isFocused = paneIdx === splitLayout.focusedIndex;
-            const isHoveredDrop = draggingConvId !== null && dragHoverPaneIndex === paneIdx;
-            const paneTitle = paneConvId
-              ? (conversationTitles.get(paneConvId) ?? 'Sohbet')
-              : 'Yeni Sohbet';
-            const spanClass = paneCount === 3 && paneIdx === 2 ? 'col-span-2' : '';
+        {viewMode === 'map' ? (
+          <AgentWorkflowMap
+            conversations={conversations}
+            activeConversationId={activeConvId}
+            messages={activeMessages}
+            streamingMessage={activeRun?.streamingMessage ?? null}
+            pendingApproval={activeRun?.pendingApproval ?? null}
+            isBusy={Boolean(activeRun)}
+            errorBanner={activeError}
+            runningConversationIds={runningConversationIds}
+            approvalPendingConversationIds={approvalPendingConversationIds}
+            servers={servers}
+            activeProvider={activeProvider}
+            activeModel={settings.activeModel}
+            approvalMode={settings.approvalMode}
+            activeNotesCount={activeNotesCount}
+            onSelectConversation={(id) => {
+              void handleSelectConversation(id);
+            }}
+            onBackToChat={() => setViewMode('chat')}
+            onSendMessage={(text) => {
+              void handleSendMessage(activeConvId, splitLayout.focusedIndex, text);
+            }}
+            onStopRun={() => {
+              void handleStopRun(activeConvId);
+            }}
+            onApprovalDecision={(approvalId, decision, reason, switchToAuto) =>
+              handleApprovalDecision(
+                activeConvId,
+                approvalId,
+                decision,
+                reason,
+                switchToAuto,
+              )
+            }
+            onOpenNotesModal={() => setNotesModalOpen(true)}
+            onOpenMcpModal={() => setMcpModalOpen(true)}
+            onChangeApprovalMode={(mode) => {
+              void handleChangeApprovalMode(mode);
+            }}
+          />
+        ) : (
+          <div
+            className={`grid min-h-0 flex-1 ${gridClass} ${isSplitMode ? 'gap-1.5 bg-slate-900/80 p-1.5' : ''}`}
+          >
+            {splitLayout.paneIds.map((paneConvId, paneIdx) => {
+              const paneMessages = paneConvId
+                ? (chatState.messagesByConv[paneConvId] ?? [])
+                : [];
+              const paneRun = paneConvId ? chatState.streamsByConv[paneConvId] : undefined;
+              const paneError =
+                (paneConvId ? chatState.errorsByConv[paneConvId] : null) ??
+                (paneIdx === splitLayout.focusedIndex ? globalError : null);
+              const isFocused = paneIdx === splitLayout.focusedIndex;
+              const isHoveredDrop = draggingConvId !== null && dragHoverPaneIndex === paneIdx;
+              const paneTitle = paneConvId
+                ? (conversationTitles.get(paneConvId) ?? 'Sohbet')
+                : 'Yeni Sohbet';
+              const spanClass = paneCount === 3 && paneIdx === 2 ? 'col-span-2' : '';
 
-            const dropHint =
-              draggingConvId !== null
-                ? paneConvId === draggingConvId
-                  ? 'Bu sohbet zaten bu panelde açık'
-                  : splitLayout.paneIds.includes(draggingConvId)
-                    ? 'Bu panelle yer değiştir'
-                    : paneCount < MAX_SPLIT_PANES
-                      ? `Bölünmüş panel olarak ekle (${paneCount + 1}/${MAX_SPLIT_PANES})`
-                      : `Bu panelde değiştir (maks. ${MAX_SPLIT_PANES} panel)`
-                : '';
+              const dropHint =
+                draggingConvId !== null
+                  ? paneConvId === draggingConvId
+                    ? 'Bu sohbet zaten bu panelde açık'
+                    : splitLayout.paneIds.includes(draggingConvId)
+                      ? 'Bu panelle yer değiştir'
+                      : paneCount < MAX_SPLIT_PANES
+                        ? `Bölünmüş panel olarak ekle (${paneCount + 1}/${MAX_SPLIT_PANES})`
+                        : `Bu panelde değiştir (maks. ${MAX_SPLIT_PANES} panel)`
+                  : '';
 
-            return (
-              <section
-                key={paneConvId ? `pane-${paneConvId}` : `pane-empty-${paneIdx}`}
-                onMouseDown={() => {
-                  if (!isFocused) {
-                    setSplitLayout((prev) => ({ ...prev, focusedIndex: paneIdx }));
-                  }
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'copy';
-                  if (dragHoverPaneIndex !== paneIdx) {
-                    setDragHoverPaneIndex(paneIdx);
-                  }
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setDragHoverPaneIndex((cur) => (cur === paneIdx ? null : cur));
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const droppedId =
-                    e.dataTransfer.getData(CONV_DRAG_MIME) ||
-                    e.dataTransfer.getData('text/plain') ||
-                    draggingConvId;
-                  setDraggingConvId(null);
-                  setDragHoverPaneIndex(null);
-                  if (droppedId) {
-                    void handleOpenInSplit(droppedId, paneIdx);
-                  }
-                }}
-                className={`relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-slate-950 ${spanClass} ${
-                  isSplitMode
-                    ? `rounded-xl border transition-colors ${
-                        isFocused
-                          ? 'border-cyan-500/50 ring-1 ring-cyan-500/20'
-                          : 'border-slate-800/90'
-                      }`
-                    : ''
-                }`}
-              >
-                {isSplitMode && (
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/80 px-3 py-1.5">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-semibold ${
+              return (
+                <section
+                  key={paneConvId ? `pane-${paneConvId}` : `pane-empty-${paneIdx}`}
+                  onMouseDown={() => {
+                    if (!isFocused) {
+                      setSplitLayout((prev) => ({ ...prev, focusedIndex: paneIdx }));
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (dragHoverPaneIndex !== paneIdx) {
+                      setDragHoverPaneIndex(paneIdx);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragHoverPaneIndex((cur) => (cur === paneIdx ? null : cur));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const droppedId =
+                      e.dataTransfer.getData(CONV_DRAG_MIME) ||
+                      e.dataTransfer.getData('text/plain') ||
+                      draggingConvId;
+                    setDraggingConvId(null);
+                    setDragHoverPaneIndex(null);
+                    if (droppedId) {
+                      void handleOpenInSplit(droppedId, paneIdx);
+                    }
+                  }}
+                  className={`relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-slate-950 ${spanClass} ${
+                    isSplitMode
+                      ? `rounded-xl border transition-colors ${
                           isFocused
-                            ? 'bg-cyan-500/25 text-cyan-300'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {paneIdx + 1}
-                      </span>
-                      <span className="truncate text-xs font-medium text-slate-200">
-                        {paneTitle}
-                      </span>
-                      {paneRun?.pendingApproval ? (
-                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                          <ShieldAlert className="h-2.5 w-2.5" />
-                          Onay
+                            ? 'border-cyan-500/50 ring-1 ring-cyan-500/20'
+                            : 'border-slate-800/90'
+                        }`
+                      : ''
+                  }`}
+                >
+                  {isSplitMode && (
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/80 px-3 py-1.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-semibold ${
+                            isFocused
+                              ? 'bg-cyan-500/25 text-cyan-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {paneIdx + 1}
                         </span>
-                      ) : paneRun ? (
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400" />
-                      ) : null}
+                        <span className="truncate text-xs font-medium text-slate-200">
+                          {paneTitle}
+                        </span>
+                        {paneRun?.pendingApproval ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            <ShieldAlert className="h-2.5 w-2.5" />
+                            Onay
+                          </span>
+                        ) : paneRun ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          title="Tek ekrana büyüt"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSplitLayout((prev) => maximizeSplitPane(prev, paneIdx));
+                          }}
+                          className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Paneli kapat"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSplitLayout((prev) => closeSplitPane(prev, paneIdx));
+                          }}
+                          className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        title="Tek ekrana büyüt"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSplitLayout((prev) => maximizeSplitPane(prev, paneIdx));
-                        }}
-                        className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
-                      >
-                        <Maximize2 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Paneli kapat"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSplitLayout((prev) => closeSplitPane(prev, paneIdx));
-                        }}
-                        className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  )}
 
-                <ChatView
-                  conversationId={paneConvId}
-                  messages={paneMessages}
-                  streamingMessage={paneRun?.streamingMessage ?? null}
-                  pendingApproval={paneRun?.pendingApproval ?? null}
-                  isBusy={Boolean(paneRun)}
-                  errorBanner={paneError}
-                  compact={isSplitMode}
-                  templates={templates}
-                  onOpenTemplatesModal={() => setTemplatesModalOpen(true)}
-                  onSendMessage={(text) => {
-                    void handleSendMessage(paneConvId, paneIdx, text);
-                  }}
-                  onStopRun={() => {
-                    void handleStopRun(paneConvId);
-                  }}
-                  onApprovalDecision={(approvalId, decision, reason, switchToAuto) =>
-                    handleApprovalDecision(
-                      paneConvId,
-                      approvalId,
-                      decision,
-                      reason,
-                      switchToAuto,
-                    )
-                  }
-                />
+                  <ChatView
+                    conversationId={paneConvId}
+                    messages={paneMessages}
+                    streamingMessage={paneRun?.streamingMessage ?? null}
+                    pendingApproval={paneRun?.pendingApproval ?? null}
+                    isBusy={Boolean(paneRun)}
+                    errorBanner={paneError}
+                    compact={isSplitMode}
+                    templates={templates}
+                    servers={servers}
+                    onOpenTemplatesModal={() => setTemplatesModalOpen(true)}
+                    onOpenMap={() => {
+                      setSplitLayout((prev) => ({ ...prev, focusedIndex: paneIdx }));
+                      setViewMode('map');
+                    }}
+                    onDismissError={() => {
+                      if (paneConvId) {
+                        setChatState((prev) => clearConversationError(prev, paneConvId));
+                      }
+                      if (paneIdx === splitLayout.focusedIndex) {
+                        setGlobalError(null);
+                      }
+                    }}
+                    onSendMessage={(text) => {
+                      void handleSendMessage(paneConvId, paneIdx, text);
+                    }}
+                    onStopRun={() => {
+                      void handleStopRun(paneConvId);
+                    }}
+                    onApprovalDecision={(approvalId, decision, reason, switchToAuto) =>
+                      handleApprovalDecision(
+                        paneConvId,
+                        approvalId,
+                        decision,
+                        reason,
+                        switchToAuto,
+                      )
+                    }
+                  />
 
-                {draggingConvId !== null && (
-                  <div
-                    className={`pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed transition-all ${
-                      isHoveredDrop
-                        ? 'border-cyan-400 bg-cyan-950/55 backdrop-blur-[1px]'
-                        : 'border-slate-700/80 bg-slate-950/35'
-                    }`}
-                  >
+                  {draggingConvId !== null && (
                     <div
-                      className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium shadow-lg ${
+                      className={`pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed transition-all ${
                         isHoveredDrop
-                          ? 'bg-cyan-600 text-white'
-                          : 'border border-slate-700 bg-slate-900/95 text-slate-200'
+                          ? 'border-cyan-400 bg-cyan-950/55 backdrop-blur-[1px]'
+                          : 'border-slate-700/80 bg-slate-950/35'
                       }`}
                     >
-                      <Columns2 className="h-4 w-4" />
-                      <span>{dropHint}</span>
+                      <div
+                        className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium shadow-lg ${
+                          isHoveredDrop
+                            ? 'bg-cyan-600 text-white'
+                            : 'border border-slate-700 bg-slate-900/95 text-slate-200'
+                        }`}
+                      >
+                        <Columns2 className="h-4 w-4" />
+                        <span>{dropHint}</span>
+                      </div>
                     </div>
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
       </main>
+
+      {/* Lightweight Toast Notification */}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          className={`animate-toast-in fixed bottom-5 right-5 z-[60] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-2xl backdrop-blur-md ${
+            toast.tone === 'success'
+              ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
+              : toast.tone === 'error'
+                ? 'border-rose-500/45 bg-rose-950/90 text-rose-200'
+                : 'border-slate-700/90 bg-slate-900/95 text-slate-200'
+          }`}
+        >
+          {toast.tone === 'success' ? (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+          ) : toast.tone === 'error' ? (
+            <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+          ) : (
+            <Info className="h-3.5 w-3.5 text-cyan-400" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
 
       <TemplatesModal
         open={templatesModalOpen}
@@ -607,14 +828,17 @@ export function App() {
         onCreateTemplate={async (input) => {
           await createTemplate(input);
           setTemplates(await getTemplates());
+          showToast('Şablon eklendi.', 'success');
         }}
         onUpdateTemplate={async (id, patch) => {
           await updateTemplate(id, patch);
           setTemplates(await getTemplates());
+          showToast('Şablon güncellendi.', 'success');
         }}
         onDeleteTemplate={async (id) => {
           await deleteTemplate(id);
           setTemplates(await getTemplates());
+          showToast('Şablon silindi.', 'info');
         }}
         onRunTemplate={(prompt) => {
           void handleSendMessage(activeConvId, splitLayout.focusedIndex, prompt);
@@ -629,10 +853,12 @@ export function App() {
         onSaveSystemPrompt={async (systemPrompt) => {
           const updated = await updateSettings({ systemPrompt });
           setSettings(updated);
+          showToast('System prompt kaydedildi.', 'success');
         }}
         onResetSystemPrompt={async () => {
           const updated = await updateSettings({ resetSystemPrompt: true });
           setSettings(updated);
+          showToast('System prompt varsayılana sıfırlandı.', 'info');
         }}
         onToggleAutoLearn={async (autoLearn) => {
           const updated = await updateSettings({ autoLearn });
@@ -648,6 +874,7 @@ export function App() {
         }) => {
           await createNote(input);
           setNotes(await getNotes());
+          showToast('Not eklendi.', 'success');
         }}
         onUpdateNote={async (id, patch) => {
           await updateNote(id, patch);
@@ -656,6 +883,7 @@ export function App() {
         onDeleteNote={async (id) => {
           await deleteNote(id);
           setNotes(await getNotes());
+          showToast('Not silindi.', 'info');
         }}
       />
 
@@ -667,6 +895,7 @@ export function App() {
         onReconnect={async (serverId) => {
           await reconnectMcpServer(serverId);
           await refreshMcp();
+          showToast(`${serverId} yeniden bağlandı.`, 'success');
         }}
         onToggleServer={async (serverId, enabled) => {
           await toggleMcpServer(serverId, enabled);
@@ -674,6 +903,10 @@ export function App() {
         }}
         onToggleAllServers={async (enabled) => {
           setServers(await toggleAllMcpServers(enabled));
+          showToast(
+            enabled ? 'Tüm MCP sunucuları açıldı.' : 'Tüm MCP sunucuları kapatıldı.',
+            'info',
+          );
         }}
         onToggleCopilotAccess={async (serverId, allowed) => {
           await setMcpCopilotAccess(serverId, allowed);
