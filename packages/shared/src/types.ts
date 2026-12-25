@@ -102,6 +102,7 @@ export interface McpToolInfo {
   fullName: string;
   description: string;
   risk: ToolRisk;
+  enabled: boolean;
   inputSchema: Record<string, unknown>;
 }
 

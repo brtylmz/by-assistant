@@ -214,6 +214,35 @@ export async function toggleAllMcpServers(
   return res.servers;
 }
 
+export async function toggleMcpTool(
+  serverId: string,
+  toolName: string,
+  enabled: boolean,
+): Promise<McpServerInfo> {
+  const res = await fetchJson<{ server: McpServerInfo }>(
+    `/api/mcp/servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolName)}/toggle`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return res.server;
+}
+
+export async function toggleAllMcpServerTools(
+  serverId: string,
+  enabled: boolean,
+): Promise<McpServerInfo> {
+  const res = await fetchJson<{ server: McpServerInfo }>(
+    `/api/mcp/servers/${encodeURIComponent(serverId)}/tools/toggle-all`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return res.server;
+}
+
 export async function setMcpCopilotAccess(
   id: string,
   allowed: boolean,

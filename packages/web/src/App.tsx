@@ -40,7 +40,9 @@ import {
   streamChat,
   submitApproval,
   toggleAllMcpServers,
+  toggleAllMcpServerTools,
   toggleMcpServer,
+  toggleMcpTool,
   updateNote,
   updateSettings,
   updateTemplate,
@@ -431,6 +433,40 @@ export function App() {
     setActiveProvider(info.activeProvider);
   }, []);
 
+  const handleToggleMcpTool = useCallback(
+    async (serverId: string, toolName: string, enabled: boolean) => {
+      try {
+        const updated = await toggleMcpTool(serverId, toolName, enabled);
+        setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, 'error');
+        throw err;
+      }
+    },
+    [showToast],
+  );
+
+  const handleToggleAllServerTools = useCallback(
+    async (serverId: string, enabled: boolean) => {
+      try {
+        const updated = await toggleAllMcpServerTools(serverId, enabled);
+        setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        showToast(
+          enabled
+            ? `${updated.label}: tüm araçlar açıldı.`
+            : `${updated.label}: tüm araçlar kapatıldı.`,
+          'info',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, 'error');
+        throw err;
+      }
+    },
+    [showToast],
+  );
+
   const handleChangeModel = async (activeModel: string) => {
     try {
       const updated = await updateSettings({ activeModel });
@@ -606,6 +642,7 @@ export function App() {
             onChangeApprovalMode={(mode) => {
               void handleChangeApprovalMode(mode);
             }}
+            onToggleMcpTool={handleToggleMcpTool}
           />
         ) : (
           <div
@@ -908,6 +945,8 @@ export function App() {
             'info',
           );
         }}
+        onToggleTool={handleToggleMcpTool}
+        onToggleAllServerTools={handleToggleAllServerTools}
         onToggleCopilotAccess={async (serverId, allowed) => {
           await setMcpCopilotAccess(serverId, allowed);
           await refreshMcp();

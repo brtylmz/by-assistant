@@ -30,6 +30,7 @@ function makeServer(
         fullName: `${id}__sample_tool`,
         description: 'Sample tool',
         risk: 'read',
+        enabled: true,
         inputSchema: { type: 'object' },
       },
     ],
@@ -242,4 +243,62 @@ test('applyReplayStep and createDemoToolCalls step cleanly through workflow exec
   const full = applyReplayStep(demo, null);
   assert.equal(full.length, 5);
   assert.ok(full.every((c) => c.status === 'completed'));
+});
+
+test('buildWorkflowMapSnapshot reflects partially and fully disabled MCP tools', () => {
+  const servers: McpServerInfo[] = [
+    makeServer('gitlab', {
+      tools: [
+        {
+          name: 'search_projects',
+          fullName: 'gitlab__search_projects',
+          description: 'Search',
+          risk: 'read',
+          enabled: true,
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'get_project',
+          fullName: 'gitlab__get_project',
+          description: 'Get project',
+          risk: 'read',
+          enabled: false,
+          inputSchema: { type: 'object' },
+        },
+      ],
+    }),
+    makeServer('outlook', {
+      tools: [
+        {
+          name: 'search_emails',
+          fullName: 'outlook__search_emails',
+          description: 'Search emails',
+          risk: 'read',
+          enabled: false,
+          inputSchema: { type: 'object' },
+        },
+      ],
+    }),
+  ];
+
+  const snap = buildWorkflowMapSnapshot({
+    servers,
+    calls: [],
+    activeProvider: 'litellm',
+    activeModel: 'gpt-4o',
+    approvalMode: 'ask',
+    isBusy: false,
+    isStreamingText: false,
+    hasPendingApproval: false,
+    activeNotesCount: 0,
+  });
+
+  const byId = new Map(snap.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get('gitlab')?.subtitle, '1/2 araç · Hazır');
+  assert.equal(byId.get('gitlab')?.toolCount, 1);
+  assert.equal(byId.get('gitlab')?.status, 'idle');
+
+  assert.equal(byId.get('outlook')?.subtitle, 'Tüm araçlar kapalı');
+  assert.equal(byId.get('outlook')?.toolCount, 0);
+  assert.equal(byId.get('outlook')?.status, 'disabled');
 });

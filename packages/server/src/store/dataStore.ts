@@ -91,6 +91,7 @@ interface PersistedConfig {
   settings: AppSettings;
   activeModelCustomized?: boolean;
   disabledMcpServers?: string[];
+  disabledMcpTools?: string[];
   copilotAllowedMcps?: string[];
   notes: UserNote[];
   templates?: PromptTemplate[];
@@ -143,6 +144,7 @@ export class DataStore {
         autoLearn: true,
       },
       disabledMcpServers: [],
+      disabledMcpTools: [],
       notes: createStarterNotes(nowIso),
       templates: createStarterTemplates(nowIso),
     };
@@ -194,6 +196,11 @@ export class DataStore {
       if (Array.isArray(parsed.disabledMcpServers)) {
         this.config.disabledMcpServers = parsed.disabledMcpServers.filter(
           (id): id is string => typeof id === 'string',
+        );
+      }
+      if (Array.isArray(parsed.disabledMcpTools)) {
+        this.config.disabledMcpTools = parsed.disabledMcpTools.filter(
+          (name): name is string => typeof name === 'string' && name.trim().length > 0,
         );
       }
       if (Array.isArray(parsed.copilotAllowedMcps)) {
@@ -277,6 +284,37 @@ export class DataStore {
     this.config.disabledMcpServers = enabled ? [] : Array.from(new Set(serverIds));
     await this.atomicWrite(this.configPath, this.config);
     return this.getDisabledMcpServers();
+  }
+
+  getDisabledMcpTools(): string[] {
+    return [...(this.config.disabledMcpTools ?? [])];
+  }
+
+  async setMcpToolEnabled(fullName: string, enabled: boolean): Promise<string[]> {
+    const current = new Set(this.config.disabledMcpTools ?? []);
+    if (enabled) {
+      current.delete(fullName);
+    } else {
+      current.add(fullName);
+    }
+    this.config.disabledMcpTools = Array.from(current);
+    await this.atomicWrite(this.configPath, this.config);
+    return this.getDisabledMcpTools();
+  }
+
+  async setMcpToolsEnabled(fullNames: string[], enabled: boolean): Promise<string[]> {
+    const current = new Set(this.config.disabledMcpTools ?? []);
+    for (const fullName of fullNames) {
+      if (!fullName) continue;
+      if (enabled) {
+        current.delete(fullName);
+      } else {
+        current.add(fullName);
+      }
+    }
+    this.config.disabledMcpTools = Array.from(current);
+    await this.atomicWrite(this.configPath, this.config);
+    return this.getDisabledMcpTools();
   }
 
   getCopilotAllowedMcps(allServerIds: string[]): string[] {

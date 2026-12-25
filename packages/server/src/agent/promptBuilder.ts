@@ -171,13 +171,21 @@ Kendi Kendini Geliştiren Kalıcı Hafıza (Otomatik Not Alma):
 
   const serverSummary = servers
     .map((s) => {
+      const enabledTools = s.tools.filter((t) => t.enabled);
+      const disabledTools = s.tools.filter((t) => !t.enabled);
+      const connectedText =
+        s.tools.length > 0 && enabledTools.length === 0
+          ? 'Tüm araçları devre dışı (kullanıcı kapattı)'
+          : disabledTools.length > 0
+            ? `Hazır (${enabledTools.length}/${s.tools.length} araç aktif; kapalı: ${disabledTools.map((t) => t.name).join(', ')})`
+            : `Hazır (${s.tools.length} araç)`;
       const statusText =
         s.status === 'disabled'
           ? 'Devre dışı (kullanıcı kapattı)'
           : !s.availableForActiveProvider
             ? `Aktif model sağlayıcısı için kapalı (${s.disabledReason ?? 'erişim kısıtlı'})`
             : s.status === 'connected'
-              ? `Hazır (${s.tools.length} araç)`
+              ? connectedText
               : s.status === 'unconfigured'
                 ? `Yapılandırılmamış (eksik: ${s.missingEnvVars.join(', ')})`
                 : `Durum: ${s.status}`;

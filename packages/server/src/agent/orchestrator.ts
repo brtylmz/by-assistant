@@ -235,7 +235,7 @@ export class AgentOrchestrator {
       );
 
       if (provider === 'copilot') {
-        const copilotMcps = this.mcpManager.getServerDefinitions(copilotAllowedSet);
+        const copilotMcps = this.mcpManager.getCopilotServerDefinitions(copilotAllowedSet);
         const copilotHistory = conversation.messages.map((m) => ({
           role: m.role,
           content: m.askUser
@@ -602,9 +602,12 @@ export class AgentOrchestrator {
             }
 
             const regTool = this.mcpManager.getTool(fullName);
-            const serverId = regTool?.serverId ?? fullName.split('__')[0] ?? 'mcp';
+            const splitIdx = fullName.indexOf('__');
+            const serverId =
+              regTool?.serverId ?? (splitIdx > 0 ? fullName.slice(0, splitIdx) : 'mcp');
             const serverLabel = regTool?.serverLabel ?? serverId;
-            const toolName = regTool?.toolName ?? fullName;
+            const toolName =
+              regTool?.toolName ?? (splitIdx > 0 ? fullName.slice(splitIdx + 2) : fullName);
             const risk = regTool?.risk ?? 'write';
 
             const trace: ToolCallTrace = {
@@ -618,6 +621,27 @@ export class AgentOrchestrator {
               startedAt,
             };
             toolCallsTrace.push(trace);
+
+            if (!regTool && this.mcpManager.isToolDisabled(fullName)) {
+              const disabledMsg = `Bu MCP aracı kullanıcı tarafından devre dışı bırakıldı: ${fullName}`;
+              trace.status = 'error';
+              trace.error = disabledMsg;
+              trace.durationMs = Date.now() - startedAtMs;
+              emit({ type: 'tool_start', toolCall: trace });
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: 'error',
+                error: disabledMsg,
+                durationMs: trace.durationMs,
+              });
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: disabledMsg,
+              });
+              continue;
+            }
 
             // Check latest settings in case user switched to auto mid-run
             const currentMode = this.dataStore.getSettings().approvalMode;

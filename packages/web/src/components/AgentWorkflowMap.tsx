@@ -92,6 +92,7 @@ interface AgentWorkflowMapProps {
   onOpenNotesModal: () => void;
   onOpenMcpModal: () => void;
   onChangeApprovalMode: (mode: ApprovalMode) => void;
+  onToggleMcpTool?: (serverId: string, toolName: string, enabled: boolean) => Promise<void>;
 }
 
 const NODE_ICON_META: Record<
@@ -301,6 +302,7 @@ export function AgentWorkflowMap({
   onOpenNotesModal,
   onOpenMcpModal,
   onChangeApprovalMode,
+  onToggleMcpTool,
 }: AgentWorkflowMapProps) {
   const [scope, setScope] = useState<MapScope>('turn');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -308,6 +310,7 @@ export function AgentWorkflowMap({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
+  const [togglingToolKey, setTogglingToolKey] = useState<string | null>(null);
   const [demoActive, setDemoActive] = useState(false);
   const [quickPrompt, setQuickPrompt] = useState('');
 
@@ -1426,57 +1429,116 @@ export function AgentWorkflowMap({
                   </div>
 
                   {/* Registered MCP Tools */}
-                  {selectedServer && (
-                    <div>
-                      <div className="mb-2 flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                          <Wrench className="h-3 w-3 text-cyan-400" />
-                          Tanımlı Araçlar ({selectedServer.tools.length})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={onOpenMcpModal}
-                          className="text-[11px] font-medium text-cyan-400 hover:underline"
-                        >
-                          MCP Ayarları
-                        </button>
-                      </div>
-                      {selectedServer.missingEnvVars.length > 0 && (
-                        <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2 text-[11px] text-amber-200">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <div>
-                            Eksik env: <span className="font-mono">{selectedServer.missingEnvVars.join(', ')}</span>
-                          </div>
-                        </div>
-                      )}
-                      <ul className="space-y-1.5">
-                        {selectedServer.tools.map((t) => (
-                          <li
-                            key={t.fullName}
-                            className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2"
+                  {selectedServer && (() => {
+                    const enabledCount = selectedServer.tools.filter((t) => t.enabled).length;
+                    const totalCount = selectedServer.tools.length;
+                    return (
+                      <div>
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                            <Wrench className="h-3 w-3 text-cyan-400" />
+                            Tanımlı Araçlar (
+                            {enabledCount < totalCount
+                              ? `${enabledCount}/${totalCount}`
+                              : totalCount}
+                            )
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onOpenMcpModal}
+                            className="text-[11px] font-medium text-cyan-400 hover:underline"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <code className="truncate font-mono text-[11px] font-medium text-slate-200">
-                                {t.name}
-                              </code>
-                              <span
-                                className={`rounded px-1 py-0.5 text-[9px] font-medium uppercase ${
-                                  t.risk === 'write'
-                                    ? 'bg-amber-500/15 text-amber-300'
-                                    : 'bg-slate-800 text-slate-400'
-                                }`}
-                              >
-                                {t.risk}
+                            MCP Ayarları
+                          </button>
+                        </div>
+                        {selectedServer.missingEnvVars.length > 0 && (
+                          <div className="mb-2 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <div>
+                              Eksik env:{' '}
+                              <span className="font-mono">
+                                {selectedServer.missingEnvVars.join(', ')}
                               </span>
                             </div>
-                            <p className="mt-0.5 text-[11px] leading-snug text-slate-400">
-                              {t.description}
-                            </p>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                          </div>
+                        )}
+                        <ul className="space-y-1.5">
+                          {selectedServer.tools.map((t) => {
+                            const isToolBusy = togglingToolKey === t.fullName;
+                            return (
+                              <li
+                                key={t.fullName}
+                                className={`rounded-lg border p-2 transition ${
+                                  t.enabled
+                                    ? 'border-slate-800/80 bg-slate-900/60'
+                                    : 'border-slate-800/40 bg-slate-950/50 opacity-60'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <code
+                                    className={`truncate font-mono text-[11px] font-medium ${
+                                      t.enabled
+                                        ? 'text-slate-200'
+                                        : 'text-slate-400 line-through'
+                                    }`}
+                                  >
+                                    {t.name}
+                                  </code>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    <span
+                                      className={`rounded px-1 py-0.5 text-[9px] font-medium uppercase ${
+                                        t.risk === 'write'
+                                          ? 'bg-amber-500/15 text-amber-300'
+                                          : 'bg-slate-800 text-slate-400'
+                                      }`}
+                                    >
+                                      {t.risk}
+                                    </span>
+                                    {onToggleMcpTool && selectedServer.enabled && (
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={t.enabled}
+                                        aria-label={`${t.name} aracını ${t.enabled ? 'kapat' : 'aç'}`}
+                                        disabled={isToolBusy}
+                                        onClick={() => {
+                                          setTogglingToolKey(t.fullName);
+                                          void onToggleMcpTool(
+                                            selectedServer.id,
+                                            t.name,
+                                            !t.enabled,
+                                          ).finally(() => setTogglingToolKey(null));
+                                        }}
+                                        title={t.enabled ? 'Aracı kapat' : 'Aracı aç'}
+                                        className={`relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border transition ${
+                                          t.enabled
+                                            ? 'border-emerald-500/50 bg-emerald-600'
+                                            : 'border-slate-700 bg-slate-800'
+                                        } disabled:cursor-wait disabled:opacity-50`}
+                                      >
+                                        {isToolBusy ? (
+                                          <Loader2 className="mx-auto h-2.5 w-2.5 animate-spin text-white" />
+                                        ) : (
+                                          <span
+                                            className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition ${
+                                              t.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                                            }`}
+                                          />
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <p className="mt-0.5 text-[11px] leading-snug text-slate-400">
+                                  {t.description}
+                                </p>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    );
+                  })()}
                 </>
               ) : (
                 /* Center LLM Hub overview */

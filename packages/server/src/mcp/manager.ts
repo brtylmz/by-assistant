@@ -31,9 +31,20 @@ interface ManagedServer {
 export class McpManager {
   private readonly servers = new Map<string, ManagedServer>();
   private readonly toolMap = new Map<string, RegisteredTool>();
+  private readonly disabledTools = new Set<string>();
 
-  async initAll(disabledServerIds: Iterable<string> = []): Promise<void> {
+  async initAll(
+    disabledServerIds: Iterable<string> = [],
+    disabledToolFullNames: Iterable<string> = [],
+  ): Promise<void> {
     const disabledSet = new Set(disabledServerIds);
+    this.disabledTools.clear();
+    for (const fullName of disabledToolFullNames) {
+      if (fullName) {
+        this.disabledTools.add(fullName);
+      }
+    }
+
     const defs = loadMcpRegistry();
     await Promise.all(
       defs.map(async (def) => {
@@ -63,7 +74,9 @@ export class McpManager {
   private rebuildToolIndex(): void {
     this.toolMap.clear();
     for (const entry of this.servers.values()) {
+      if (!entry.enabled) continue;
       for (const tool of entry.tools) {
+        if (!tool.enabled || this.disabledTools.has(tool.fullName)) continue;
         this.toolMap.set(tool.fullName, {
           fullName: tool.fullName,
           serverId: entry.def.id,
@@ -130,16 +143,20 @@ export class McpManager {
       managed.transport = transport;
       managed.connected = true;
       managed.error = undefined;
-      managed.tools = listResp.tools.map((t) => ({
-        name: t.name,
-        fullName: `${def.id}__${t.name}`,
-        description: t.description ?? '',
-        risk: this.classifyRisk(def, t.name),
-        inputSchema: (t.inputSchema as Record<string, unknown>) ?? {
-          type: 'object',
-          properties: {},
-        },
-      }));
+      managed.tools = listResp.tools.map((t) => {
+        const fullName = `${def.id}__${t.name}`;
+        return {
+          name: t.name,
+          fullName,
+          description: t.description ?? '',
+          risk: this.classifyRisk(def, t.name),
+          enabled: !this.disabledTools.has(fullName),
+          inputSchema: (t.inputSchema as Record<string, unknown>) ?? {
+            type: 'object',
+            properties: {},
+          },
+        };
+      });
     } catch (err) {
       managed.connected = false;
       managed.error = err instanceof Error ? err.message : String(err);
@@ -183,6 +200,42 @@ export class McpManager {
 
     await this.connectServer(existing.def);
     return this.getServersInfo().find((s) => s.id === serverId) ?? null;
+  }
+
+  isToolDisabled(fullName: string): boolean {
+    return this.disabledTools.has(fullName);
+  }
+
+  setToolEnabled(serverId: string, toolName: string, enabled: boolean): boolean {
+    const entry = this.servers.get(serverId);
+    const tool = entry?.tools.find((t) => t.name === toolName);
+    if (!tool) return false;
+
+    if (enabled) {
+      this.disabledTools.delete(tool.fullName);
+    } else {
+      this.disabledTools.add(tool.fullName);
+    }
+    tool.enabled = enabled;
+    this.rebuildToolIndex();
+    return true;
+  }
+
+  setServerToolsEnabled(serverId: string, enabled: boolean): string[] | null {
+    const entry = this.servers.get(serverId);
+    if (!entry) return null;
+
+    const fullNames = entry.tools.map((t) => t.fullName);
+    for (const tool of entry.tools) {
+      if (enabled) {
+        this.disabledTools.delete(tool.fullName);
+      } else {
+        this.disabledTools.add(tool.fullName);
+      }
+      tool.enabled = enabled;
+    }
+    this.rebuildToolIndex();
+    return fullNames;
   }
 
   getServersInfo(options?: {
@@ -232,7 +285,10 @@ export class McpManager {
         error: entry.error,
         requiredEnvVars: entry.def.requiredEnvVars,
         missingEnvVars,
-        tools: entry.tools,
+        tools: entry.tools.map((t) => ({
+          ...t,
+          enabled: !this.disabledTools.has(t.fullName),
+        })),
       });
     }
     return list;
@@ -244,6 +300,32 @@ export class McpManager {
       if (!entry.enabled) continue;
       if (filterIds && !filterIds.has(entry.def.id)) continue;
       defs.push(entry.def);
+    }
+    return defs;
+  }
+
+  getCopilotServerDefinitions(
+    filterIds?: Set<string>,
+  ): Array<McpServerDefinition & { enabledTools?: string[] }> {
+    const defs: Array<McpServerDefinition & { enabledTools?: string[] }> = [];
+    for (const entry of this.servers.values()) {
+      if (!entry.enabled) continue;
+      if (filterIds && !filterIds.has(entry.def.id)) continue;
+
+      if (entry.tools.length === 0) {
+        defs.push({ ...entry.def });
+        continue;
+      }
+
+      const enabledToolNames = entry.tools
+        .filter((t) => !this.disabledTools.has(t.fullName))
+        .map((t) => t.name);
+
+      if (enabledToolNames.length === entry.tools.length) {
+        defs.push({ ...entry.def });
+      } else {
+        defs.push({ ...entry.def, enabledTools: enabledToolNames });
+      }
     }
     return defs;
   }
@@ -261,6 +343,13 @@ export class McpManager {
     args: Record<string, unknown>,
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ text: string; isError: boolean }> {
+    if (this.disabledTools.has(fullName)) {
+      return {
+        text: `Bu MCP aracı kullanıcı tarafından devre dışı bırakıldı: ${fullName}`,
+        isError: true,
+      };
+    }
+
     const reg = this.toolMap.get(fullName);
     if (!reg) {
       return { text: `Bilinmeyen MCP aracı: ${fullName}`, isError: true };

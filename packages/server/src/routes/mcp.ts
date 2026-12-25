@@ -72,6 +72,60 @@ export function createMcpRouter(
     res.json({ server });
   });
 
+  router.put('/mcp/servers/:id/tools/toggle-all', async (req, res) => {
+    const parsed = ToggleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const existing = mcpManager.getServersInfo().find((s) => s.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'MCP sunucusu bulunamadı.' });
+      return;
+    }
+    if (!existing.enabled) {
+      res.status(400).json({ error: 'Araçları değiştirmek için önce MCP sunucusunu açın.' });
+      return;
+    }
+
+    const fullNames = mcpManager.setServerToolsEnabled(req.params.id, parsed.data.enabled) ?? [];
+    await dataStore.setMcpToolsEnabled(fullNames, parsed.data.enabled);
+    const ctx = buildStatusContext();
+    const server = mcpManager.getServersInfo(ctx).find((s) => s.id === req.params.id);
+    res.json({ server });
+  });
+
+  router.put('/mcp/servers/:id/tools/:toolName/toggle', async (req, res) => {
+    const parsed = ToggleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+
+    const existing = mcpManager.getServersInfo().find((s) => s.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'MCP sunucusu bulunamadı.' });
+      return;
+    }
+    if (!existing.enabled) {
+      res.status(400).json({ error: 'Aracı değiştirmek için önce MCP sunucusunu açın.' });
+      return;
+    }
+
+    const tool = existing.tools.find((t) => t.name === req.params.toolName);
+    if (!tool) {
+      res.status(404).json({ error: 'MCP aracı bulunamadı.' });
+      return;
+    }
+
+    await dataStore.setMcpToolEnabled(tool.fullName, parsed.data.enabled);
+    mcpManager.setToolEnabled(req.params.id, req.params.toolName, parsed.data.enabled);
+    const ctx = buildStatusContext();
+    const server = mcpManager.getServersInfo(ctx).find((s) => s.id === req.params.id);
+    res.json({ server });
+  });
+
   router.put('/mcp/servers/:id/copilot-access', async (req, res) => {
     const parsed = CopilotAccessSchema.safeParse(req.body);
     if (!parsed.success) {

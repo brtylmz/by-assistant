@@ -17,6 +17,7 @@ import {
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
 import { AgentOrchestrator } from '../src/agent/orchestrator.js';
 import {
+  buildSystemPrompt,
   detectRelevantCategories,
   selectNotesForContext,
 } from '../src/agent/promptBuilder.js';
@@ -1026,6 +1027,202 @@ test('Prompt templates CRUD persists in DataStore and works via /api/templates',
       false,
     );
   } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Per-tool MCP toggles persist, guard runtime execution, filter Copilot config, and update system prompt', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-tool-toggle-'));
+  const store = new DataStore(tmpDir, 'gpt-4o');
+  await store.init();
+  const mcpManager = new McpManager();
+  await mcpManager.initAll(store.getDisabledMcpServers(), store.getDisabledMcpTools());
+
+  const app = createApp({ dataStore: store, mcpManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+  const reloadedManager = new McpManager();
+  try {
+    // 1. Disable single tool gitlab__get_project via API
+    const disableOneRes = await fetch(
+      `${baseUrl}/api/mcp/servers/gitlab/tools/get_project/toggle`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      },
+    );
+    assert.equal(disableOneRes.status, 200);
+    const disableOneJson = (await disableOneRes.json()) as {
+      server: {
+        id: string;
+        tools: Array<{ name: string; fullName: string; enabled: boolean }>;
+      };
+    };
+    const totalGitlabTools = disableOneJson.server.tools.length;
+    assert.ok(totalGitlabTools > 1, 'expected multiple gitlab tools');
+    assert.equal(
+      disableOneJson.server.tools.find((t) => t.name === 'get_project')?.enabled,
+      false,
+    );
+    assert.ok(
+      disableOneJson.server.tools
+        .filter((t) => t.name !== 'get_project')
+        .every((t) => t.enabled === true),
+    );
+
+    // Runtime index & call guard exclude disabled tool
+    assert.equal(mcpManager.getTool('gitlab__get_project'), undefined);
+    assert.equal(
+      mcpManager.getAllTools().some((t) => t.fullName === 'gitlab__get_project'),
+      false,
+    );
+    const blockedCall = await mcpManager.callTool('gitlab__get_project', {});
+    assert.equal(blockedCall.isError, true);
+    assert.match(blockedCall.text, /devre dışı/);
+
+    // Partial Copilot allowlist excludes get_project and retains other GitLab tools
+    const partialCopilotCfg = buildCopilotMcpConfigJson(
+      mcpManager.getCopilotServerDefinitions(),
+    );
+    assert.ok(partialCopilotCfg.mcpServers.gitlab);
+    assert.ok(Array.isArray(partialCopilotCfg.mcpServers.gitlab.tools));
+    assert.equal(
+      partialCopilotCfg.mcpServers.gitlab.tools.includes('get_project'),
+      false,
+    );
+    assert.equal(
+      partialCopilotCfg.mcpServers.gitlab.tools.length,
+      totalGitlabTools - 1,
+    );
+
+    // System prompt reflects enabled/total count and disabled tool name
+    const serversInfo = mcpManager.getServersInfo();
+    const gitlabInfo = serversInfo.find((s) => s.id === 'gitlab');
+    assert.ok(gitlabInfo);
+    const connectedGitlabPrompt = buildSystemPrompt(
+      store.getSettings(),
+      [],
+      [{ ...gitlabInfo, status: 'connected' }],
+    );
+    assert.match(
+      connectedGitlabPrompt,
+      new RegExp(`Hazır \\(${totalGitlabTools - 1}/${totalGitlabTools} araç aktif; kapalı: get_project\\)`),
+    );
+
+    // Persistence across DataStore reload and fresh McpManager startup
+    const reloadedStore = new DataStore(tmpDir, 'gpt-4o');
+    await reloadedStore.init();
+    assert.ok(reloadedStore.getDisabledMcpTools().includes('gitlab__get_project'));
+
+    await reloadedManager.initAll(
+      reloadedStore.getDisabledMcpServers(),
+      reloadedStore.getDisabledMcpTools(),
+    );
+    const reloadedGitlab = reloadedManager.getServersInfo().find((s) => s.id === 'gitlab');
+    assert.ok(reloadedGitlab);
+    assert.equal(
+      reloadedGitlab.tools.find((t) => t.name === 'get_project')?.enabled,
+      false,
+    );
+    assert.equal(reloadedManager.getTool('gitlab__get_project'), undefined);
+
+    // Bulk disable all GitLab tools -> omitted from Copilot MCP config
+    const disableAllRes = await fetch(
+      `${baseUrl}/api/mcp/servers/gitlab/tools/toggle-all`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      },
+    );
+    assert.equal(disableAllRes.status, 200);
+    const disableAllJson = (await disableAllRes.json()) as {
+      server: { tools: Array<{ enabled: boolean }> };
+    };
+    assert.ok(disableAllJson.server.tools.every((t) => t.enabled === false));
+    const omittedCopilotCfg = buildCopilotMcpConfigJson(
+      mcpManager.getCopilotServerDefinitions(),
+    );
+    assert.equal(omittedCopilotCfg.mcpServers.gitlab, undefined);
+
+    // Prompt reports all tools disabled when connected server has 0 active tools
+    const allDisabledInfo = mcpManager.getServersInfo().find((s) => s.id === 'gitlab');
+    assert.ok(allDisabledInfo);
+    const allDisabledPrompt = buildSystemPrompt(
+      store.getSettings(),
+      [],
+      [{ ...allDisabledInfo, status: 'connected' }],
+    );
+    assert.match(allDisabledPrompt, /Tüm araçları devre dışı \(kullanıcı kapattı\)/);
+
+    // Bulk re-enable all GitLab tools -> restored in Copilot config without restricted tools array
+    const enableAllRes = await fetch(
+      `${baseUrl}/api/mcp/servers/gitlab/tools/toggle-all`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      },
+    );
+    assert.equal(enableAllRes.status, 200);
+    assert.ok(mcpManager.getTool('gitlab__get_project'));
+    const restoredCopilotCfg = buildCopilotMcpConfigJson(
+      mcpManager.getCopilotServerDefinitions(),
+    );
+    assert.ok(restoredCopilotCfg.mcpServers.gitlab);
+    assert.equal(restoredCopilotCfg.mcpServers.gitlab.tools, undefined);
+
+    // Error cases: 404 for unknown server / tool
+    const unknownServerRes = await fetch(
+      `${baseUrl}/api/mcp/servers/nonexistent/tools/foo/toggle`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      },
+    );
+    assert.equal(unknownServerRes.status, 404);
+
+    const unknownToolRes = await fetch(
+      `${baseUrl}/api/mcp/servers/gitlab/tools/no_such_tool/toggle`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      },
+    );
+    assert.equal(unknownToolRes.status, 404);
+
+    // Error case: 400 when toggling a tool on a disabled server
+    await fetch(`${baseUrl}/api/mcp/servers/desktop/toggle`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    const disabledServerToolRes = await fetch(
+      `${baseUrl}/api/mcp/servers/desktop/tools/type_text/toggle`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      },
+    );
+    assert.equal(disabledServerToolRes.status, 400);
+
+    // DataStore bulk persistence directly
+    await store.setMcpToolsEnabled(['jira__update_issue', 'jira__delete_x'], false);
+    assert.ok(store.getDisabledMcpTools().includes('jira__update_issue'));
+    await store.setMcpToolEnabled('jira__update_issue', true);
+    assert.equal(store.getDisabledMcpTools().includes('jira__update_issue'), false);
+    assert.ok(store.getDisabledMcpTools().includes('jira__delete_x'));
+  } finally {
+    await reloadedManager.closeAll();
+    await mcpManager.closeAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

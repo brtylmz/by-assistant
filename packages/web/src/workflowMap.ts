@@ -786,7 +786,19 @@ export function buildWorkflowMapSnapshot(params: {
       };
 
       const isEnabled = server ? server.enabled : true;
-      const isAvailable = server ? server.availableForActiveProvider && server.status !== 'unconfigured' && server.status !== 'error' : true;
+      const totalTools = server ? server.tools.length : 0;
+      const enabledTools = server
+        ? server.tools.filter((t) => t.enabled !== false).length
+        : 0;
+      const allToolsDisabled = Boolean(
+        server && server.enabled && totalTools > 0 && enabledTools === 0,
+      );
+      const isAvailable = server
+        ? server.availableForActiveProvider &&
+          server.status !== 'unconfigured' &&
+          server.status !== 'error' &&
+          !allToolsDisabled
+        : true;
       const status = computeNodeStatus(nodeCalls, isAvailable, isEnabled);
       const y = Math.round(startY + idx * (h + gap));
       const portX = wing === 'left' ? centerX + cardWidth / 2 : centerX - cardWidth / 2;
@@ -803,7 +815,11 @@ export function buildWorkflowMapSnapshot(params: {
               ? 'Eksik .env'
               : server.status === 'error'
                 ? 'Bağlantı hatası'
-                : `${server.tools.length} araç · Hazır`
+                : allToolsDisabled
+                  ? 'Tüm araçlar kapalı'
+                  : enabledTools < totalTools
+                    ? `${enabledTools}/${totalTools} araç · Hazır`
+                    : `${totalTools} araç · Hazır`
         : fallback.subtitle;
 
       nodes.push({
@@ -819,10 +835,10 @@ export function buildWorkflowMapSnapshot(params: {
         portY,
         ...curve,
         status,
-        available: server ? server.availableForActiveProvider : true,
+        available: server ? server.availableForActiveProvider && !allToolsDisabled : true,
         enabled: isEnabled,
         serverStatus: server?.status,
-        toolCount: server?.tools.length ?? nodeCalls.length,
+        toolCount: server ? enabledTools : nodeCalls.length,
         calls: nodeCalls,
         activeCall,
         lastCall,

@@ -136,29 +136,50 @@ export function parseCopilotJsonLine(rawLine: string): ParsedCopilotEvent {
   return { kind: 'ignore' };
 }
 
+export type CopilotMcpServerDefinition = McpServerDefinition & {
+  enabledTools?: string[];
+};
+
 /**
  * Builds the official Copilot CLI `--additional-mcp-config` JSON structure
- * containing only enabled and Copilot-allowed MCP servers.
+ * containing only enabled and Copilot-allowed MCP servers (and optional tool allowlists).
  */
 export function buildCopilotMcpConfigJson(
-  definitions: McpServerDefinition[],
+  definitions: CopilotMcpServerDefinition[],
 ): {
   mcpServers: Record<
     string,
-    { type: 'local'; command: string; args: string[]; env?: Record<string, string> }
+    {
+      type: 'local';
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+      tools?: string[];
+    }
   >;
 } {
   const mcpServers: Record<
     string,
-    { type: 'local'; command: string; args: string[]; env?: Record<string, string> }
+    {
+      type: 'local';
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+      tools?: string[];
+    }
   > = {};
 
   for (const def of definitions) {
+    if (Array.isArray(def.enabledTools) && def.enabledTools.length === 0) {
+      continue;
+    }
+
     mcpServers[def.id] = {
       type: 'local',
       command: def.command,
       args: def.args,
       ...(def.env && Object.keys(def.env).length > 0 ? { env: def.env } : {}),
+      ...(Array.isArray(def.enabledTools) ? { tools: def.enabledTools } : {}),
     };
   }
 
@@ -286,7 +307,7 @@ export async function runCopilotCliTurn(params: {
   model: string;
   systemPrompt: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
-  mcpDefinitions: McpServerDefinition[];
+  mcpDefinitions: CopilotMcpServerDefinition[];
   allowAll: boolean;
   bufferText?: boolean;
   signal?: AbortSignal;
@@ -326,11 +347,13 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
   const tempDir = path.join(os.tmpdir(), 'by-assistant-copilot');
   await fs.mkdir(tempDir, { recursive: true });
   const tempConfigPath = path.join(tempDir, `mcp-${crypto.randomUUID()}.json`);
-  const hasMcps = params.mcpDefinitions.length > 0;
+  const mcpConfig = buildCopilotMcpConfigJson(params.mcpDefinitions);
+  const includedMcpIds = Object.keys(mcpConfig.mcpServers);
+  const hasMcps = includedMcpIds.length > 0;
   if (hasMcps) {
     await fs.writeFile(
       tempConfigPath,
-      JSON.stringify(buildCopilotMcpConfigJson(params.mcpDefinitions), null, 2),
+      JSON.stringify(mcpConfig, null, 2),
       'utf8',
     );
   }
@@ -344,7 +367,7 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
   const timeoutMs = getAgentRuntimeConfig().litellmTimeoutMs;
   const startedAt = Date.now();
   console.log(
-    `[copilot-cli] ${cliPath} --model ${params.model} | allowAll=${params.allowAll} | promptChars=${combinedPrompt.length} | allowedMcps=[${params.mcpDefinitions.map((d) => d.id).join(',')}]`,
+    `[copilot-cli] ${cliPath} --model ${params.model} | allowAll=${params.allowAll} | promptChars=${combinedPrompt.length} | allowedMcps=[${includedMcpIds.join(',')}]`,
   );
 
   const toolCalls: ToolCallTrace[] = [];
