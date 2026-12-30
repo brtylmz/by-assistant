@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { LlmProvider, McpServerInfo, McpToolInfo, ToolRisk } from '@by-assistant/shared';
 import { getAgentRuntimeConfig } from '../env.js';
+import { CREDENTIAL_SERVER_OWNER } from '../security/credentialManager.js';
 import {
   getMissingEnvVars,
   loadMcpRegistry,
@@ -42,6 +43,25 @@ function cleanInputSchema(value: unknown): unknown {
     out[k] = cleanInputSchema(v);
   }
   return out;
+}
+
+export function buildIsolatedMcpEnv(
+  serverId: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Record<string, string>,
+): Record<string, string> {
+  const mergedEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (typeof v !== 'string') continue;
+    if (CREDENTIAL_SERVER_OWNER.has(k) && CREDENTIAL_SERVER_OWNER.get(k) !== serverId) {
+      continue;
+    }
+    mergedEnv[k] = v;
+  }
+  if (extraEnv) {
+    Object.assign(mergedEnv, extraEnv);
+  }
+  return mergedEnv;
 }
 
 export class McpManager {
@@ -129,13 +149,7 @@ export class McpManager {
     this.servers.set(def.id, managed);
 
     try {
-      const mergedEnv: Record<string, string> = {};
-      for (const [k, v] of Object.entries(process.env)) {
-        if (typeof v === 'string') mergedEnv[k] = v;
-      }
-      if (def.env) {
-        Object.assign(mergedEnv, def.env);
-      }
+      const mergedEnv = buildIsolatedMcpEnv(def.id, process.env, def.env);
 
       const transport = new StdioClientTransport({
         command: def.command,
@@ -335,8 +349,20 @@ export class McpManager {
       if (!entry.enabled) continue;
       if (filterIds && !filterIds.has(entry.def.id)) continue;
 
+      const ownedCreds: Record<string, string> = {};
+      for (const [key, ownerId] of CREDENTIAL_SERVER_OWNER.entries()) {
+        if (ownerId !== entry.def.id) continue;
+        const val = process.env[key];
+        if (typeof val === 'string' && val.length > 0) {
+          ownedCreds[key] = val;
+        }
+      }
+      const mergedEnv = { ...ownedCreds, ...(entry.def.env ?? {}) };
+      const baseDef: McpServerDefinition =
+        Object.keys(mergedEnv).length > 0 ? { ...entry.def, env: mergedEnv } : { ...entry.def };
+
       if (entry.tools.length === 0) {
-        defs.push({ ...entry.def });
+        defs.push(baseDef);
         continue;
       }
 
@@ -345,9 +371,9 @@ export class McpManager {
         .map((t) => t.name);
 
       if (enabledToolNames.length === entry.tools.length) {
-        defs.push({ ...entry.def });
+        defs.push(baseDef);
       } else {
-        defs.push({ ...entry.def, enabledTools: enabledToolNames });
+        defs.push({ ...baseDef, enabledTools: enabledToolNames });
       }
     }
     return defs;

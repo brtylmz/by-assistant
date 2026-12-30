@@ -3,6 +3,7 @@ import type {
   ApprovalMode,
   ChatMessage,
   ConversationSummary,
+  CredentialsOverview,
   LlmProvider,
   McpServerInfo,
   ModelOption,
@@ -26,16 +27,20 @@ import {
   createNote,
   createTemplate,
   deleteConversation,
+  deleteCredential,
   deleteNote,
   deleteTemplate,
   getConversation,
   getConversations,
+  getCredentials,
   getMcpServers,
   getModels,
   getNotes,
   getSettings,
   getTemplates,
+  importCredentialsFromEnv,
   reconnectMcpServer,
+  saveCredentials,
   setMcpCopilotAccess,
   streamChat,
   submitApproval,
@@ -59,6 +64,7 @@ import {
 } from './chatState.js';
 import { AgentWorkflowMap } from './components/AgentWorkflowMap.js';
 import { ChatView } from './components/ChatView.js';
+import { CredentialsModal } from './components/CredentialsModal.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { McpStatusModal } from './components/McpStatusModal.js';
 import { NotesPromptModal } from './components/NotesPromptModal.js';
@@ -114,10 +120,13 @@ export function App() {
   const [notes, setNotes] = useState<UserNote[]>([]);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [servers, setServers] = useState<McpServerInfo[]>([]);
+  const [credentialsOverview, setCredentialsOverview] = useState<CredentialsOverview | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
+  const [credentialsModalOpen, setCredentialsModalOpen] = useState(false);
+  const [credentialsInitialQuery, setCredentialsInitialQuery] = useState('');
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -194,6 +203,17 @@ export function App() {
     [],
   );
 
+  const refreshModels = useCallback(async () => {
+    try {
+      const modelInfo = await getModels();
+      setModelOptions(modelInfo.modelOptions);
+      setLitellmConfigured(modelInfo.configured);
+      setCopilotAvailable(modelInfo.providers.copilot.available);
+    } catch {
+      // ignore transient model fetch errors
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     // Fetch models independently so a slow LiteLLM /models upstream never blocks initial paint
@@ -208,12 +228,13 @@ export function App() {
 
     (async () => {
       try {
-        const [convs, cfg, notesList, templatesList, mcpInfo] = await Promise.all([
+        const [convs, cfg, notesList, templatesList, mcpInfo, credsInfo] = await Promise.all([
           getConversations(),
           getSettings(),
           getNotes(),
           getTemplates(),
           getMcpServers(),
+          getCredentials().catch(() => null),
         ]);
         if (cancelled) return;
         conversationsRef.current = convs;
@@ -223,6 +244,9 @@ export function App() {
         setTemplates(templatesList);
         setServers(mcpInfo.servers);
         setActiveProvider(mcpInfo.activeProvider);
+        if (credsInfo) {
+          setCredentialsOverview(credsInfo);
+        }
 
         if (convs.length > 0) {
           const firstId = convs[0].id;
@@ -646,6 +670,87 @@ export function App() {
   const handleOpenTemplatesModal = useCallback(() => setTemplatesModalOpen(true), []);
   const handleOpenNotesModal = useCallback(() => setNotesModalOpen(true), []);
   const handleOpenMcpModal = useCallback(() => setMcpModalOpen(true), []);
+  const handleOpenCredentialsModal = useCallback((initialQuery = '') => {
+    setCredentialsInitialQuery(initialQuery);
+    setCredentialsModalOpen(true);
+  }, []);
+  const handleOpenCredentialsFromSidebar = useCallback(() => {
+    setCredentialsInitialQuery('');
+    setCredentialsModalOpen(true);
+  }, []);
+
+  const handleSaveCredentials = useCallback(
+    async (entries: Record<string, string>) => {
+      try {
+        const res = await saveCredentials(entries);
+        setCredentialsOverview(res.overview);
+        await refreshMcp();
+        if ('LITELLM_API_KEY' in entries) {
+          await refreshModels();
+        }
+        const reconnectedNote =
+          res.reconnectedServers.length > 0
+            ? ` (yeniden bağlandı: ${res.reconnectedServers.join(', ')})`
+            : '';
+        showToast(
+          `${res.savedKeys.length} kimlik bilgisi kasaya kaydedildi${reconnectedNote}.`,
+          'success',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, 'error');
+        throw err;
+      }
+    },
+    [refreshMcp, refreshModels, showToast],
+  );
+
+  const handleDeleteCredential = useCallback(
+    async (key: string) => {
+      try {
+        const res = await deleteCredential(key);
+        setCredentialsOverview(res.overview);
+        await refreshMcp();
+        if (key === 'LITELLM_API_KEY') {
+          await refreshModels();
+        }
+        showToast(`${key} kasadan silindi.`, 'info');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, 'error');
+        throw err;
+      }
+    },
+    [refreshMcp, refreshModels, showToast],
+  );
+
+  const handleImportCredentialsFromEnv = useCallback(
+    async (scrubEnvFile: boolean) => {
+      try {
+        const res = await importCredentialsFromEnv(scrubEnvFile);
+        setCredentialsOverview(res.overview);
+        await refreshMcp();
+        await refreshModels();
+        const scrubNote =
+          res.scrubbedKeys.length > 0
+            ? ` ve ${res.scrubbedKeys.length} değer .env dosyasından temizlendi`
+            : '';
+        showToast(
+          res.importedKeys.length > 0
+            ? `${res.importedKeys.length} kimlik bilgisi kasaya taşındı${scrubNote}.`
+            : res.scrubbedKeys.length > 0
+              ? `Kasadaki mevcut değerler korundu ve ${res.scrubbedKeys.length} düz metin değer .env dosyasından temizlendi.`
+              : '.env içinde taşınacak kimlik bilgisi bulunamadı.',
+          res.importedKeys.length > 0 || res.scrubbedKeys.length > 0 ? 'success' : 'info',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, 'error');
+        throw err;
+      }
+    },
+    [refreshMcp, refreshModels, showToast],
+  );
   const handleDragConversationStart = useCallback((id: string) => setDraggingConvId(id), []);
   const handleDragConversationEnd = useCallback(() => {
     setDraggingConvId(null);
@@ -685,6 +790,8 @@ export function App() {
         approvalPendingConversationIds={approvalPendingConversationIds}
         activeNotesCount={activeNotesCount}
         templatesCount={templates.length}
+        credentialsStoredCount={credentialsOverview?.storedCount ?? 0}
+        credentialsEnvPlaintextCount={credentialsOverview?.envPlaintextCount ?? 0}
         servers={servers}
         onSelectConversation={handleSelectConversation}
         onOpenInSplit={handleOpenInSplit}
@@ -694,6 +801,7 @@ export function App() {
         onDeleteConversation={handleDeleteConversation}
         onOpenTemplatesModal={handleOpenTemplatesModal}
         onOpenNotesModal={handleOpenNotesModal}
+        onOpenCredentialsModal={handleOpenCredentialsFromSidebar}
         onOpenMcpModal={handleOpenMcpModal}
       />
 
@@ -1065,6 +1173,20 @@ export function App() {
           await setMcpCopilotAccess(serverId, allowed);
           await refreshMcp();
         }}
+        onOpenCredentialsModal={(initialSearch) => {
+          setMcpModalOpen(false);
+          handleOpenCredentialsModal(initialSearch ?? '');
+        }}
+      />
+
+      <CredentialsModal
+        open={credentialsModalOpen}
+        overview={credentialsOverview}
+        initialQuery={credentialsInitialQuery}
+        onClose={() => setCredentialsModalOpen(false)}
+        onSaveCredentials={handleSaveCredentials}
+        onDeleteCredential={handleDeleteCredential}
+        onImportFromEnv={handleImportCredentialsFromEnv}
       />
     </div>
   );

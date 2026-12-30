@@ -28,6 +28,7 @@ interface McpStatusModalProps {
   onToggleTool: (serverId: string, toolName: string, enabled: boolean) => Promise<void>;
   onToggleAllServerTools: (serverId: string, enabled: boolean) => Promise<void>;
   onToggleCopilotAccess: (serverId: string, allowed: boolean) => Promise<void>;
+  onOpenCredentialsModal?: (initialSearch?: string) => void;
 }
 
 export function McpStatusModal({
@@ -41,6 +42,7 @@ export function McpStatusModal({
   onToggleTool,
   onToggleAllServerTools,
   onToggleCopilotAccess,
+  onOpenCredentialsModal,
 }: McpStatusModalProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -370,7 +372,21 @@ export function McpStatusModal({
 
                 {s.enabled && !blockedByCopilot && s.missingEnvVars.length > 0 && (
                   <div className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5 text-[11px] text-amber-300">
-                    <div className="font-semibold">Eksik .env Değişkenleri:</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">Eksik .env Değişkenleri:</span>
+                      {onOpenCredentialsModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenCredentialsModal(s.id);
+                          }}
+                          className="shrink-0 font-semibold text-emerald-300 hover:underline"
+                        >
+                          Kimlik Bilgilerini Gir →
+                        </button>
+                      )}
+                    </div>
                     <ul className="mt-1 list-disc pl-4 font-mono">
                       {s.missingEnvVars.map((envName) => (
                         <li key={envName}>{envName}</li>

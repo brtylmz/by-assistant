@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { ChatStreamEvent, ToolCallTrace } from '@by-assistant/shared';
 import { getAgentRuntimeConfig, getCopilotConfig, WORKSPACE_ROOT } from '../env.js';
 import type { McpServerDefinition } from '../mcp/registry.js';
+import { CREDENTIAL_SERVER_OWNER } from '../security/credentialManager.js';
 
 export type ParsedCopilotEvent =
   | { kind: 'text_delta'; delta: string }
@@ -371,7 +372,7 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
     await fs.writeFile(
       tempConfigPath,
       JSON.stringify(mcpConfig, null, 2),
-      'utf8',
+      { encoding: 'utf8', mode: 0o600 },
     );
   }
 
@@ -402,9 +403,14 @@ Son kullanıcı mesajına doğrudan yanıt ver.`;
       }
 
       const spawnSpec = buildCopilotSpawnSpec(cliPath, args);
+      const childEnv: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (CREDENTIAL_SERVER_OWNER.has(k)) continue;
+        childEnv[k] = v;
+      }
       const child = spawn(spawnSpec.command, spawnSpec.args, {
         cwd: WORKSPACE_ROOT,
-        env: { ...process.env },
+        env: childEnv,
         shell: false,
         windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
         stdio: ['pipe', 'pipe', 'pipe'],

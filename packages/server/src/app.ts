@@ -9,7 +9,9 @@ import { getAgentRuntimeConfig, WORKSPACE_ROOT } from './env.js';
 import type { McpManager } from './mcp/manager.js';
 import { createChatRouter } from './routes/chat.js';
 import { createConfigRouter } from './routes/config.js';
+import { createCredentialsRouter } from './routes/credentials.js';
 import { createMcpRouter } from './routes/mcp.js';
+import { CredentialManager } from './security/credentialManager.js';
 import type { DataStore } from './store/dataStore.js';
 
 const GZIP_MIN_BYTES = 2048;
@@ -58,11 +60,13 @@ export function createApp(deps: {
   dataStore: DataStore;
   mcpManager: McpManager;
   approvalManager?: ApprovalManager;
+  credentialManager?: CredentialManager;
 }): Express {
   const app = express();
   const approvalManager =
     deps.approvalManager ??
     new ApprovalManager(getAgentRuntimeConfig().approvalTimeoutMs);
+  const credentialManager = deps.credentialManager ?? new CredentialManager();
   const orchestrator = new AgentOrchestrator(
     deps.dataStore,
     deps.mcpManager,
@@ -78,6 +82,7 @@ export function createApp(deps: {
   });
 
   app.use('/api', createConfigRouter(deps.dataStore));
+  app.use('/api', createCredentialsRouter(credentialManager, deps.mcpManager));
   app.use('/api', createMcpRouter(deps.mcpManager, deps.dataStore));
   app.use('/api', createChatRouter(deps.dataStore, orchestrator, approvalManager));
 

@@ -33,7 +33,13 @@ import {
   getAgentRuntimeConfig,
   parseModelSelection,
 } from '../src/env.js';
-import { McpManager } from '../src/mcp/manager.js';
+import { buildIsolatedMcpEnv, McpManager } from '../src/mcp/manager.js';
+import {
+  buildWindowsCredentialScript,
+  CredentialManager,
+  EncryptedFileCredentialBackend,
+  WindowsCredentialManagerBackend,
+} from '../src/security/credentialManager.js';
 import { DataStore } from '../src/store/dataStore.js';
 
 function streamFromChunks(chunks: string[]): ReadableStream<Uint8Array> {
@@ -1594,5 +1600,330 @@ test('detectCopilotCli caches default calls and bypasses cache for explicit over
     if (prevCustom === undefined) delete process.env.COPILOT_CLI_PATH;
     else process.env.COPILOT_CLI_PATH = prevCustom;
     clearCopilotCliCache();
+  }
+});
+
+test('EncryptedFileCredentialBackend encrypts secrets at rest and supports round-trip updates and deletes', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-vault-'));
+  try {
+    const backend = new EncryptedFileCredentialBackend(tmpDir);
+    await backend.setMany({
+      JIRA_API_TOKEN: 'secret-jira-pat-123',
+      JIRA_PASSWORD: 'SuperSecretPassword!',
+    });
+
+    const vaultPath = path.join(tmpDir, '.credentials.enc');
+    const rawContent = await fs.readFile(vaultPath, 'utf8');
+    assert.equal(rawContent.includes('secret-jira-pat-123'), false);
+    assert.equal(rawContent.includes('SuperSecretPassword!'), false);
+
+    const loaded = await backend.loadAll(['JIRA_API_TOKEN', 'JIRA_PASSWORD', 'GITLAB_TOKEN']);
+    assert.deepEqual(loaded, {
+      JIRA_API_TOKEN: 'secret-jira-pat-123',
+      JIRA_PASSWORD: 'SuperSecretPassword!',
+    });
+
+    await backend.setMany({ JIRA_PASSWORD: 'RotatedPassword#2' });
+    await backend.deleteMany(['JIRA_API_TOKEN']);
+    const afterUpdate = await backend.loadAll(['JIRA_API_TOKEN', 'JIRA_PASSWORD']);
+    assert.deepEqual(afterUpdate, {
+      JIRA_PASSWORD: 'RotatedPassword#2',
+    });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('WindowsCredentialManagerBackend sends JSON via stdin using PowerShell 5.1-safe advapi32 script and enforces 2560-byte cap', async () => {
+  const script = buildWindowsCredentialScript();
+  assert.match(script, /advapi32\.dll/);
+  assert.match(script, /CredWriteW/);
+  assert.match(script, /CredReadW/);
+  assert.match(script, /CredDeleteW/);
+  assert.match(script, /OpenStandardInput/);
+  assert.match(script, /OpenStandardOutput/);
+  assert.equal(script.includes('-AsHashtable'), false);
+
+  const calls: Array<{ command: string; args: string[]; stdinText: string }> = [];
+  const backend = new WindowsCredentialManagerBackend(async (command, args, stdinText) => {
+    calls.push({ command, args, stdinText });
+    const req = JSON.parse(stdinText) as { op: string };
+    if (req.op === 'getMany') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ JIRA_PASSWORD: 'WinVaultPassword!' }),
+        stderr: '',
+      };
+    }
+    return { code: 0, stdout: JSON.stringify({ ok: true, count: 1 }), stderr: '' };
+  });
+
+  await backend.setMany({ JIRA_PASSWORD: 'WinVaultPassword!' });
+  const loaded = await backend.loadAll(['JIRA_PASSWORD']);
+  await backend.deleteMany(['JIRA_PASSWORD']);
+
+  assert.deepEqual(loaded, { JIRA_PASSWORD: 'WinVaultPassword!' });
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.command, 'powershell.exe');
+    assert.equal(call.args.includes('-Command'), false);
+    const encIdx = call.args.indexOf('-EncodedCommand');
+    assert.ok(encIdx >= 0 && call.args[encIdx + 1], 'expected -EncodedCommand argument');
+    const decoded = Buffer.from(call.args[encIdx + 1], 'base64').toString('utf16le');
+    assert.equal(decoded, script);
+    assert.equal(
+      call.args.some((a) => a.includes('WinVaultPassword!')),
+      false,
+      'secret must never be passed via CLI args',
+    );
+  }
+  assert.deepEqual(JSON.parse(calls[0].stdinText), {
+    op: 'setMany',
+    entries: { JIRA_PASSWORD: 'WinVaultPassword!' },
+  });
+  assert.deepEqual(JSON.parse(calls[1].stdinText), {
+    op: 'getMany',
+    keys: ['JIRA_PASSWORD'],
+  });
+  assert.deepEqual(JSON.parse(calls[2].stdinText), {
+    op: 'deleteMany',
+    keys: ['JIRA_PASSWORD'],
+  });
+
+  const oversized = 'x'.repeat(1281); // 2562 bytes in UTF-16LE
+  await assert.rejects(() => backend.setMany({ JIRA_PASSWORD: oversized }), /2560 byte/);
+});
+
+test('CredentialManager hydrates vault over .env, scrubs secrets while preserving URLs/comments, and masks overview output', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-cred-mgr-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const envFilePath = path.join(tmpDir, '.env');
+  const targetEnv: NodeJS.ProcessEnv = {
+    JIRA_BASE_URL: 'https://jira.internal.local',
+    GITLAB_BASE_URL: 'https://gitlab.internal.local',
+    LITELLM_API_KEY: 'env-litellm-key',
+    JIRA_API_TOKEN: 'env-jira-token',
+    GITLAB_TOKEN: 'env-gitlab-token',
+    JIRA_USERNAME: 'env-user',
+  };
+
+  try {
+    await fs.writeFile(
+      envFilePath,
+      [
+        '# Şirket URL ayarları',
+        'JIRA_BASE_URL=https://jira.internal.local',
+        'GITLAB_BASE_URL=https://gitlab.internal.local',
+        '# Kullanıcı kimlik bilgileri',
+        'LITELLM_API_KEY=env-litellm-key',
+        'JIRA_API_TOKEN="env-jira-token"',
+        'GITLAB_TOKEN=env-gitlab-token',
+        'JIRA_USERNAME=env-user',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const mgr = new CredentialManager({ dataDir, envFilePath, targetEnv });
+    await mgr.init();
+
+    // Store overrides .env precedence
+    await mgr.setCredentials({ JIRA_API_TOKEN: 'vault-jira-override' });
+    assert.equal(targetEnv.JIRA_API_TOKEN, 'vault-jira-override');
+
+    // Import remaining .env secrets without overwriting existing vault values, while scrubbing all .env plaintext
+    const imported = await mgr.importFromEnvFile({ scrubEnvFile: true });
+    assert.ok(imported.importedKeys.includes('LITELLM_API_KEY'));
+    assert.ok(imported.importedKeys.includes('GITLAB_TOKEN'));
+    assert.equal(imported.importedKeys.includes('JIRA_API_TOKEN'), false);
+    assert.ok(imported.scrubbedKeys.includes('LITELLM_API_KEY'));
+    assert.ok(imported.scrubbedKeys.includes('JIRA_API_TOKEN'));
+    assert.ok(imported.scrubbedKeys.includes('GITLAB_TOKEN'));
+
+    const scrubbedEnv = await fs.readFile(envFilePath, 'utf8');
+    assert.match(scrubbedEnv, /# Şirket URL ayarları/);
+    assert.match(scrubbedEnv, /JIRA_BASE_URL=https:\/\/jira\.internal\.local/);
+    assert.match(scrubbedEnv, /GITLAB_BASE_URL=https:\/\/gitlab\.internal\.local/);
+    assert.match(scrubbedEnv, /^LITELLM_API_KEY=$/m);
+    assert.match(scrubbedEnv, /^JIRA_API_TOKEN=$/m);
+    assert.match(scrubbedEnv, /^GITLAB_TOKEN=$/m);
+    assert.equal(scrubbedEnv.includes('env-litellm-key'), false);
+    assert.equal(scrubbedEnv.includes('env-jira-token'), false);
+    assert.equal(scrubbedEnv.includes('env-gitlab-token'), false);
+
+    // Fresh manager reload auto-hydrates all saved values without reading .env secrets
+    const reloadedEnv: NodeJS.ProcessEnv = {
+      JIRA_BASE_URL: 'https://jira.internal.local',
+      GITLAB_BASE_URL: 'https://gitlab.internal.local',
+    };
+    const reloaded = new CredentialManager({ dataDir, envFilePath, targetEnv: reloadedEnv });
+    await reloaded.init();
+    assert.equal(reloadedEnv.LITELLM_API_KEY, 'env-litellm-key');
+    assert.equal(reloadedEnv.JIRA_API_TOKEN, 'vault-jira-override');
+    assert.equal(reloadedEnv.GITLAB_TOKEN, 'env-gitlab-token');
+    assert.equal(reloadedEnv.JIRA_USERNAME, 'env-user');
+
+    // Password update overwrites vault and targetEnv
+    await reloaded.setCredentials({ JIRA_PASSWORD: 'UpdatedPassword99!' });
+    assert.equal(reloadedEnv.JIRA_PASSWORD, 'UpdatedPassword99!');
+
+    const overview = reloaded.getOverview();
+    const jiraGroup = overview.groups.find((g) => g.id === 'jira');
+    assert.ok(jiraGroup);
+    const passField = jiraGroup.fields.find((f) => f.key === 'JIRA_PASSWORD');
+    const userField = jiraGroup.fields.find((f) => f.key === 'JIRA_USERNAME');
+    assert.ok(passField && userField);
+    assert.equal(passField.source, 'credential_store');
+    assert.equal(passField.maskedPreview, '••••••••');
+    assert.equal(passField.displayValue, undefined);
+    assert.equal(JSON.stringify(overview).includes('UpdatedPassword99!'), false);
+    assert.equal(userField.source, 'credential_store');
+    assert.equal(userField.displayValue, 'env-user');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Credentials HTTP API updates vault, reconnects affected MCP server, and rejects unknown keys', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-cred-api-'));
+  const dataDir = path.join(tmpDir, 'data');
+  const envFilePath = path.join(tmpDir, '.env');
+  const prevGitlabBase = process.env.GITLAB_BASE_URL;
+  const prevGitlabToken = process.env.GITLAB_TOKEN;
+
+  const store = new DataStore(dataDir, 'gpt-4o');
+  await store.init();
+  const credentialManager = new CredentialManager({ dataDir, envFilePath, targetEnv: process.env });
+  await credentialManager.init();
+  const mcpManager = new McpManager();
+
+  process.env.GITLAB_BASE_URL = 'https://gitlab.example.local';
+  delete process.env.GITLAB_TOKEN;
+
+  const app = createApp({ dataStore: store, mcpManager, credentialManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  try {
+    await mcpManager.initAll();
+    const initialGitlab = mcpManager.getServersInfo().find((s) => s.id === 'gitlab');
+    assert.equal(initialGitlab?.status, 'unconfigured');
+
+    // GET /api/credentials
+    const getRes = await fetch(`${baseUrl}/api/credentials`);
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as { storedCount: number; groups: unknown[] };
+    assert.equal(getJson.storedCount, 0);
+    assert.equal(getJson.groups.length, 8);
+
+    // PUT unknown key -> 400
+    const badRes = await fetch(`${baseUrl}/api/credentials`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entries: { UNKNOWN_SECRET_KEY: 'abc' } }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // PUT GITLAB_TOKEN -> saves to vault and reconnects gitlab from unconfigured -> connected
+    const saveRes = await fetch(`${baseUrl}/api/credentials`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entries: { GITLAB_TOKEN: 'glpat-test-token-123' } }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveJson = (await saveRes.json()) as {
+      savedKeys: string[];
+      reconnectedServers: string[];
+      overview: { storedCount: number };
+    };
+    assert.deepEqual(saveJson.savedKeys, ['GITLAB_TOKEN']);
+    assert.ok(saveJson.reconnectedServers.includes('gitlab'));
+    assert.equal(saveJson.overview.storedCount, 1);
+    assert.equal(JSON.stringify(saveJson).includes('glpat-test-token-123'), false);
+
+    const connectedGitlab = mcpManager.getServersInfo().find((s) => s.id === 'gitlab');
+    assert.equal(connectedGitlab?.status, 'connected');
+
+    // POST /api/credentials/import-env with empty .env succeeds cleanly
+    await fs.writeFile(
+      envFilePath,
+      'GITLAB_BASE_URL=https://gitlab.example.local\nJIRA_USERNAME=berat.import\n',
+      'utf8',
+    );
+    const importRes = await fetch(`${baseUrl}/api/credentials/import-env`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scrubEnvFile: true }),
+    });
+    assert.equal(importRes.status, 200);
+    const importJson = (await importRes.json()) as { importedKeys: string[]; scrubbedKeys: string[] };
+    assert.deepEqual(importJson.importedKeys, ['JIRA_USERNAME']);
+    assert.deepEqual(importJson.scrubbedKeys, ['JIRA_USERNAME']);
+
+    // DELETE /api/credentials/GITLAB_TOKEN removes token and returns gitlab to unconfigured
+    const delRes = await fetch(`${baseUrl}/api/credentials/GITLAB_TOKEN`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = (await delRes.json()) as { deleted: boolean; reconnectedServers: string[] };
+    assert.equal(delJson.deleted, true);
+    assert.ok(delJson.reconnectedServers.includes('gitlab'));
+    assert.equal(process.env.GITLAB_TOKEN, undefined);
+    const unconfiguredAgain = mcpManager.getServersInfo().find((s) => s.id === 'gitlab');
+    assert.equal(unconfiguredAgain?.status, 'unconfigured');
+  } finally {
+    await mcpManager.closeAll();
+    if (prevGitlabBase === undefined) delete process.env.GITLAB_BASE_URL;
+    else process.env.GITLAB_BASE_URL = prevGitlabBase;
+    if (prevGitlabToken === undefined) delete process.env.GITLAB_TOKEN;
+    else process.env.GITLAB_TOKEN = prevGitlabToken;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildIsolatedMcpEnv and getCopilotServerDefinitions isolate credentials per MCP server', async () => {
+  const sampleEnv: NodeJS.ProcessEnv = {
+    PATH: '/usr/bin',
+    LITELLM_API_KEY: 'litellm-secret',
+    JIRA_PASSWORD: 'jira-password',
+    GITLAB_TOKEN: 'gitlab-secret',
+    GITLAB_BASE_URL: 'https://gitlab.internal.local',
+  };
+
+  const terminalEnv = buildIsolatedMcpEnv('terminal', sampleEnv);
+  assert.equal(terminalEnv.PATH, '/usr/bin');
+  assert.equal(terminalEnv.LITELLM_API_KEY, undefined);
+  assert.equal(terminalEnv.JIRA_PASSWORD, undefined);
+  assert.equal(terminalEnv.GITLAB_TOKEN, undefined);
+
+  const gitlabEnv = buildIsolatedMcpEnv('gitlab', sampleEnv);
+  assert.equal(gitlabEnv.GITLAB_TOKEN, 'gitlab-secret');
+  assert.equal(gitlabEnv.GITLAB_BASE_URL, 'https://gitlab.internal.local');
+  assert.equal(gitlabEnv.JIRA_PASSWORD, undefined);
+  assert.equal(gitlabEnv.LITELLM_API_KEY, undefined);
+
+  const prevGitlabToken = process.env.GITLAB_TOKEN;
+  const prevJiraPass = process.env.JIRA_PASSWORD;
+  const mcpManager = new McpManager();
+  try {
+    process.env.GITLAB_TOKEN = 'copilot-gitlab-token';
+    process.env.JIRA_PASSWORD = 'copilot-jira-password';
+    await mcpManager.initAll();
+    const defs = mcpManager.getCopilotServerDefinitions(new Set(['gitlab', 'terminal']));
+    const gitlabDef = defs.find((d) => d.id === 'gitlab');
+    const terminalDef = defs.find((d) => d.id === 'terminal');
+    assert.ok(gitlabDef);
+    assert.equal(gitlabDef.env?.GITLAB_TOKEN, 'copilot-gitlab-token');
+    assert.equal(gitlabDef.env?.JIRA_PASSWORD, undefined);
+    assert.ok(terminalDef);
+    assert.equal(terminalDef.env, undefined);
+  } finally {
+    await mcpManager.closeAll();
+    if (prevGitlabToken === undefined) delete process.env.GITLAB_TOKEN;
+    else process.env.GITLAB_TOKEN = prevGitlabToken;
+    if (prevJiraPass === undefined) delete process.env.JIRA_PASSWORD;
+    else process.env.JIRA_PASSWORD = prevJiraPass;
   }
 });

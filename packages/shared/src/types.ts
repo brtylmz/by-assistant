@@ -155,3 +155,57 @@ export type ChatStreamEvent =
   | { type: 'ask_user'; prompt: AskUserPrompt }
   | { type: 'done'; message: ChatMessage; conversationTitle: string }
   | { type: 'error'; error: string };
+
+export type CredentialBackendId =
+  | 'windows_credential_manager'
+  | 'macos_keychain'
+  | 'linux_secret_service'
+  | 'encrypted_file';
+
+export type CredentialSource = 'credential_store' | 'env' | 'none';
+
+export type CredentialGroupId =
+  | 'litellm'
+  | 'jira'
+  | 'confluence'
+  | 'gitlab'
+  | 'concourse'
+  | 'opensearch'
+  | 'influxdb'
+  | 'outlook';
+
+export interface CredentialFieldStatus {
+  key: string;
+  group: CredentialGroupId;
+  label: string;
+  description: string;
+  sensitive: boolean;
+  mcpServerId: string | null;
+  source: CredentialSource;
+  hasValue: boolean;
+  inCredentialStore: boolean;
+  inEnvFile: boolean;
+  displayValue?: string;
+  maskedPreview?: string;
+}
+
+export interface CredentialGroupInfo {
+  id: CredentialGroupId;
+  label: string;
+  description: string;
+  mcpServerId: string | null;
+  configuredUrl?: string;
+  urlEnvHint?: string;
+  fields: CredentialFieldStatus[];
+}
+
+export interface CredentialsOverview {
+  backendId: CredentialBackendId;
+  backendLabel: string;
+  isNativeOsStore: boolean;
+  envFilePath: string;
+  envFileExists: boolean;
+  storedCount: number;
+  envPlaintextCount: number;
+  groups: CredentialGroupInfo[];
+}

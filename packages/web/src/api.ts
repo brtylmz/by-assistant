@@ -3,6 +3,7 @@ import type {
   ChatStreamEvent,
   Conversation,
   ConversationSummary,
+  CredentialsOverview,
   LlmProvider,
   McpServerInfo,
   ModelOption,
@@ -255,6 +256,43 @@ export async function setMcpCopilotAccess(
     },
   );
   return res.server;
+}
+
+export async function getCredentials(): Promise<CredentialsOverview> {
+  return fetchJson<CredentialsOverview>('/api/credentials');
+}
+
+export async function saveCredentials(entries: Record<string, string>): Promise<{
+  savedKeys: string[];
+  reconnectedServers: string[];
+  overview: CredentialsOverview;
+}> {
+  return fetchJson('/api/credentials', {
+    method: 'PUT',
+    body: JSON.stringify({ entries }),
+  });
+}
+
+export async function deleteCredential(key: string): Promise<{
+  deleted: boolean;
+  reconnectedServers: string[];
+  overview: CredentialsOverview;
+}> {
+  return fetchJson(`/api/credentials/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function importCredentialsFromEnv(scrubEnvFile = true): Promise<{
+  importedKeys: string[];
+  scrubbedKeys: string[];
+  reconnectedServers: string[];
+  overview: CredentialsOverview;
+}> {
+  return fetchJson('/api/credentials/import-env', {
+    method: 'POST',
+    body: JSON.stringify({ scrubEnvFile }),
+  });
 }
 
 export async function submitApproval(

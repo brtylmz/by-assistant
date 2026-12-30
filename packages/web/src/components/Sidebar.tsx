@@ -5,6 +5,7 @@ import {
   Check,
   Columns2,
   GripVertical,
+  KeyRound,
   Loader2,
   MessageSquare,
   Plus,
@@ -28,6 +29,8 @@ interface SidebarProps {
   approvalPendingConversationIds?: Set<string>;
   activeNotesCount: number;
   templatesCount: number;
+  credentialsStoredCount?: number;
+  credentialsEnvPlaintextCount?: number;
   servers: McpServerInfo[];
   onSelectConversation: (id: string) => void;
   onOpenInSplit?: (id: string) => void;
@@ -37,6 +40,7 @@ interface SidebarProps {
   onDeleteConversation: (id: string) => void;
   onOpenTemplatesModal: () => void;
   onOpenNotesModal: () => void;
+  onOpenCredentialsModal?: () => void;
   onOpenMcpModal: () => void;
 }
 
@@ -60,6 +64,8 @@ export const Sidebar = memo(function Sidebar({
   approvalPendingConversationIds,
   activeNotesCount,
   templatesCount,
+  credentialsStoredCount = 0,
+  credentialsEnvPlaintextCount = 0,
   servers,
   onSelectConversation,
   onOpenInSplit,
@@ -69,6 +75,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteConversation,
   onOpenTemplatesModal,
   onOpenNotesModal,
+  onOpenCredentialsModal,
   onOpenMcpModal,
 }: SidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -327,6 +334,28 @@ export const Sidebar = memo(function Sidebar({
             {activeNotesCount} aktif
           </span>
         </button>
+
+        {onOpenCredentialsModal && (
+          <button
+            type="button"
+            onClick={onOpenCredentialsModal}
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-left text-xs font-medium text-slate-200 transition hover:border-slate-700 hover:bg-slate-800/70"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <KeyRound className="h-4 w-4 shrink-0 text-violet-400" />
+              <span className="truncate">Kimlik Bilgileri</span>
+            </span>
+            {credentialsEnvPlaintextCount > 0 ? (
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                .env&apos;de {credentialsEnvPlaintextCount}
+              </span>
+            ) : (
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
+                {credentialsStoredCount} kayıtlı
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"
