@@ -411,7 +411,8 @@ export function App() {
     abortControllersRef.current.set(targetConvId, controller);
     let receivedTerminalEvent = false;
 
-    // Coalesce high-frequency text_delta events into frame-paced updates while preserving exact order
+    // Coalesce high-frequency thinking_delta / text_delta events into frame-paced updates while preserving exact order
+    let pendingThinkingDelta = '';
     let pendingDelta = '';
     let flushRafId: number | null = null;
     let flushTimerId: number | null = null;
@@ -427,12 +428,27 @@ export function App() {
     };
     const flushPendingDelta = () => {
       cancelScheduledFlush();
-      if (!pendingDelta) return;
-      const chunk = pendingDelta;
+      if (!pendingThinkingDelta && !pendingDelta) return;
+      const thinkingChunk = pendingThinkingDelta;
+      const textChunk = pendingDelta;
+      pendingThinkingDelta = '';
       pendingDelta = '';
-      setChatState((prev) =>
-        applyStreamEvent(prev, targetConvId, { type: 'text_delta', delta: chunk }),
-      );
+      setChatState((prev) => {
+        let next = prev;
+        if (thinkingChunk) {
+          next = applyStreamEvent(next, targetConvId, {
+            type: 'thinking_delta',
+            delta: thinkingChunk,
+          });
+        }
+        if (textChunk) {
+          next = applyStreamEvent(next, targetConvId, {
+            type: 'text_delta',
+            delta: textChunk,
+          });
+        }
+        return next;
+      });
     };
     const scheduleDeltaFlush = () => {
       if (flushRafId !== null || flushTimerId !== null) return;
@@ -459,6 +475,11 @@ export function App() {
             : {}),
         },
         (event) => {
+          if (event.type === 'thinking_delta') {
+            pendingThinkingDelta += event.delta;
+            scheduleDeltaFlush();
+            return;
+          }
           if (event.type === 'text_delta') {
             pendingDelta += event.delta;
             scheduleDeltaFlush();

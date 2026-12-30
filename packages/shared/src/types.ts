@@ -76,6 +76,8 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  thinking?: string;
+  thinkingDurationMs?: number;
   createdAt: string;
   toolCalls?: ToolCallTrace[];
   askUser?: AskUserPrompt;
@@ -130,6 +132,8 @@ export interface McpServerInfo {
 
 export type ChatStreamEvent =
   | { type: 'run_started'; runId: string; conversationId: string; messageId: string }
+  | { type: 'thinking_delta'; delta: string }
+  | { type: 'promote_to_thinking' }
   | { type: 'text_delta'; delta: string }
   | { type: 'tool_start'; toolCall: ToolCallTrace }
   | {

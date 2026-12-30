@@ -320,7 +320,18 @@ export class AgentOrchestrator {
     const emit = params.emit;
     const toolCallsTrace: ToolCallTrace[] = [];
     let accumulatedText = '';
+    let accumulatedThinking = '';
+    let thinkingStartedAt: number | null = null;
+    let thinkingDurationMs = 0;
     let askUserPrompt: AskUserPrompt | undefined;
+
+    const appendThinkingBlock = (block: string) => {
+      const cleaned = block.trim();
+      if (!cleaned) return;
+      accumulatedThinking = accumulatedThinking.trim()
+        ? `${accumulatedThinking.trim()}\n\n${cleaned}`
+        : cleaned;
+    };
 
     try {
       if (params.editFromMessageId || params.editFromIndex !== undefined) {
@@ -526,14 +537,35 @@ export class AgentOrchestrator {
             messages: stepMessages,
             tools,
             signal: abortController.signal,
+            onThinkingDelta: (delta) => {
+              if (thinkingStartedAt === null) {
+                thinkingStartedAt = Date.now();
+              }
+              accumulatedThinking += delta;
+              emit({ type: 'thinking_delta', delta });
+            },
             onTextDelta: (delta) => {
+              if (thinkingStartedAt !== null) {
+                thinkingDurationMs += Date.now() - thinkingStartedAt;
+                thinkingStartedAt = null;
+              }
               accumulatedText += delta;
               emit({ type: 'text_delta', delta });
             },
           });
 
+          if (thinkingStartedAt !== null) {
+            thinkingDurationMs += Date.now() - thinkingStartedAt;
+            thinkingStartedAt = null;
+          }
+
           if (result.toolCalls.length === 0) {
             break;
+          }
+          if (accumulatedText.trim().length > 0) {
+            appendThinkingBlock(accumulatedText);
+            accumulatedText = '';
+            emit({ type: 'promote_to_thinking' });
           }
           if (step === maxIterations - 1) {
             reachedIterationLimit = true;
@@ -1060,6 +1092,8 @@ export class AgentOrchestrator {
         id: assistantMsgId,
         role: 'assistant',
         content: accumulatedText,
+        thinking: accumulatedThinking.trim() || undefined,
+        thinkingDurationMs: thinkingDurationMs > 0 ? thinkingDurationMs : undefined,
         createdAt: new Date().toISOString(),
         toolCalls: persistedToolCalls,
         askUser: askUserPrompt,
@@ -1078,13 +1112,15 @@ export class AgentOrchestrator {
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.error(`[orchestrator] Sohbet hatası (runId=${runId}):`, errorMessage);
-      if (accumulatedText || toolCallsTrace.length > 0) {
+      if (accumulatedText || accumulatedThinking.trim() || toolCallsTrace.length > 0) {
         const partialMsg: ChatMessage = {
           id: assistantMsgId,
           role: 'assistant',
           content: accumulatedText
             ? `${accumulatedText}\n\n> ⚠️ ${errorMessage}`
             : `⚠️ ${errorMessage}`,
+          thinking: accumulatedThinking.trim() || undefined,
+          thinkingDurationMs: thinkingDurationMs > 0 ? thinkingDurationMs : undefined,
           createdAt: new Date().toISOString(),
           toolCalls: toolCallsTrace.length > 0 ? toolCallsTrace : undefined,
         };

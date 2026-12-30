@@ -2005,3 +2005,55 @@ test('DataStore.truncateMessagesFrom truncates by id, falls back to user index, 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('parseLiteLLMStream separates reasoning_content and chunk-fragmented <think> tags from content', async () => {
+  // 1) reasoning_content + content
+  const reasoningChunks = [
+    'data: {"choices":[{"delta":{"reasoning_content":"Adım 1: kontrol et. "}}]}\n\n',
+    'data: {"choices":[{"delta":{"reasoning":"Adım 2: özetle."}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"Asıl cevap burada."},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const seenText: string[] = [];
+  const seenThinking: string[] = [];
+  const res1 = await parseLiteLLMStream(
+    streamFromChunks(reasoningChunks),
+    (d) => seenText.push(d),
+    (d) => seenThinking.push(d),
+  );
+  assert.equal(res1.thinking, 'Adım 1: kontrol et. Adım 2: özetle.');
+  assert.equal(res1.content, 'Asıl cevap burada.');
+  assert.equal(seenThinking.join(''), 'Adım 1: kontrol et. Adım 2: özetle.');
+  assert.equal(seenText.join(''), 'Asıl cevap burada.');
+
+  // 2) Fragmented <think>...</think> across SSE chunks + stray '<' preserved
+  const tagChunks = [
+    'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"nk>İç düşünce"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":" metni</thi"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"nk>\\n\\nNihai yanıt (a < b)."}}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const tagText: string[] = [];
+  const tagThinking: string[] = [];
+  const res2 = await parseLiteLLMStream(
+    streamFromChunks(tagChunks),
+    (d) => tagText.push(d),
+    (d) => tagThinking.push(d),
+  );
+  assert.equal(res2.thinking, 'İç düşünce metni');
+  assert.equal(res2.content, 'Nihai yanıt (a < b).');
+  assert.equal(tagThinking.join(''), 'İç düşünce metni');
+  assert.equal(tagText.join(''), 'Nihai yanıt (a < b).');
+
+  // 3) Reasoning-only response falls back to content when there are no tool calls
+  const onlyReasoning = [
+    'data: {"choices":[{"delta":{"reasoning_content":"Tek başına çıktı"},"finish_reason":"stop"}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const fbText: string[] = [];
+  const res3 = await parseLiteLLMStream(streamFromChunks(onlyReasoning), (d) => fbText.push(d));
+  assert.equal(res3.content, 'Tek başına çıktı');
+  assert.equal(res3.thinking, '');
+  assert.equal(fbText.join(''), 'Tek başına çıktı');
+});

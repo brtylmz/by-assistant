@@ -122,6 +122,30 @@ export function applyStreamEvent(
         runId: event.runId,
       }));
 
+    case 'thinking_delta':
+      return updateRun(state, convId, (run) => ({
+        ...run,
+        streamingMessage: {
+          ...run.streamingMessage,
+          thinking: (run.streamingMessage.thinking ?? '') + event.delta,
+        },
+      }));
+
+    case 'promote_to_thinking':
+      return updateRun(state, convId, (run) => {
+        const interim = run.streamingMessage.content.trim();
+        if (!interim) return run;
+        const existingThinking = (run.streamingMessage.thinking ?? '').trim();
+        return {
+          ...run,
+          streamingMessage: {
+            ...run.streamingMessage,
+            thinking: existingThinking ? `${existingThinking}\n\n${interim}` : interim,
+            content: '',
+          },
+        };
+      });
+
     case 'text_delta':
       return updateRun(state, convId, (run) => ({
         ...run,

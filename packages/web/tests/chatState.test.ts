@@ -154,3 +154,56 @@ test('startConversationRun with truncateFromIndex replaces messages from edited 
     ['Diğer sohbet'],
   );
 });
+
+test('thinking_delta and promote_to_thinking keep interim narration separate from final answer', () => {
+  let state = createInitialMultiChatState();
+  state = startConversationRun(
+    state,
+    'conv-think',
+    makeMsg('u1', 'user', 'Logları analiz et'),
+    makeMsg('draft-a1', 'assistant', ''),
+  );
+
+  state = applyStreamEvent(state, 'conv-think', {
+    type: 'thinking_delta',
+    delta: 'Önce hangi araca bakacağıma karar vereyim.',
+  });
+  state = applyStreamEvent(state, 'conv-think', {
+    type: 'text_delta',
+    delta: 'Loglara bakıyorum...',
+  });
+  state = applyStreamEvent(state, 'conv-think', {
+    type: 'promote_to_thinking',
+  });
+  assert.equal(state.streamsByConv['conv-think']?.streamingMessage.content, '');
+  assert.equal(
+    state.streamsByConv['conv-think']?.streamingMessage.thinking,
+    'Önce hangi araca bakacağıma karar vereyim.\n\nLoglara bakıyorum...',
+  );
+
+  state = applyStreamEvent(state, 'conv-think', {
+    type: 'text_delta',
+    delta: 'Sonuç: hata yok.',
+  });
+  assert.equal(state.streamsByConv['conv-think']?.streamingMessage.content, 'Sonuç: hata yok.');
+
+  state = applyStreamEvent(state, 'conv-think', {
+    type: 'done',
+    conversationTitle: 'Logları analiz et',
+    message: {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Sonuç: hata yok.',
+      thinking: 'Önce hangi araca bakacağıma karar vereyim.\n\nLoglara bakıyorum...',
+      thinkingDurationMs: 1200,
+      createdAt: new Date().toISOString(),
+    },
+  });
+  const saved = state.messagesByConv['conv-think']?.[1];
+  assert.equal(saved?.content, 'Sonuç: hata yok.');
+  assert.equal(
+    saved?.thinking,
+    'Önce hangi araca bakacağıma karar vereyim.\n\nLoglara bakıyorum...',
+  );
+  assert.equal(saved?.thinkingDurationMs, 1200);
+});

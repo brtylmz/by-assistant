@@ -1,5 +1,6 @@
 import type { ChatMessage, ToolCallTrace } from '@by-assistant/shared';
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -129,6 +130,7 @@ export const MessageBubble = memo(function MessageBubble({
   const toolCalls = message.toolCalls ?? [];
   const defaultToolsOpen = Boolean(isStreaming) || toolCalls.length <= 3;
   const [toolsExpanded, setToolsExpanded] = useState<boolean>(defaultToolsOpen);
+  const [thinkingManualToggle, setThinkingManualToggle] = useState<boolean | null>(null);
 
   useLayoutEffect(() => {
     if (!isEditing) return;
@@ -264,6 +266,20 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   const runningTool = toolCalls.find((tc) => tc.status === 'running') ?? null;
+  const thinkingText = (message.thinking ?? '').trim();
+  const isActivelyThinking = Boolean(
+    isStreaming && !message.content && thinkingText && !runningTool,
+  );
+  const thinkingOpen =
+    thinkingManualToggle !== null
+      ? thinkingManualToggle
+      : Boolean(isStreaming && !message.content);
+  const thinkingDurationLabel =
+    typeof message.thinkingDurationMs === 'number' && message.thinkingDurationMs >= 100
+      ? message.thinkingDurationMs < 1000
+        ? `${message.thinkingDurationMs} ms`
+        : `${(message.thinkingDurationMs / 1000).toFixed(1)} sn`
+      : '';
   const totalDurationMs = toolCalls.reduce((sum, tc) => sum + (tc.durationMs ?? 0), 0);
   const effectiveToolsExpanded = isStreaming ? true : toolsExpanded;
   const durationLabel =
@@ -280,6 +296,58 @@ export const MessageBubble = memo(function MessageBubble({
       </div>
 
       <div className="min-w-0 flex-1 space-y-2.5">
+        {thinkingText && (
+          <div className="overflow-hidden rounded-xl border border-cx-divider bg-cx-surface/70">
+            <button
+              type="button"
+              onClick={() => setThinkingManualToggle(!thinkingOpen)}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[13px] transition-colors duration-150 hover:bg-cx-hover/60"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {thinkingOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-cx-text-muted" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-cx-text-muted" />
+                )}
+                <Brain
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    isActivelyThinking ? 'text-cx-accent' : 'text-cx-text-muted'
+                  }`}
+                />
+                {isActivelyThinking ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-cx-text">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cx-accent" />
+                    Düşünüyor...
+                  </span>
+                ) : (
+                  <span className="truncate font-medium text-cx-text-secondary">
+                    {toolCalls.length > 0 ? 'Düşünme ve ara adımlar' : 'Düşünme süreci'}
+                  </span>
+                )}
+                {!isActivelyThinking && thinkingDurationLabel && (
+                  <span className="shrink-0 font-mono text-[11px] text-cx-text-muted">
+                    · {thinkingDurationLabel}
+                  </span>
+                )}
+              </span>
+              <span className="shrink-0 text-[11px] text-cx-text-muted">
+                {thinkingOpen ? 'Gizle' : 'Göster'}
+              </span>
+            </button>
+            {thinkingOpen && (
+              <div className="border-t border-cx-divider px-3.5 py-3">
+                <div
+                  className={`border-l-2 border-cx-border pl-3 text-[13.5px] leading-[1.6] text-cx-text-secondary whitespace-pre-wrap break-words ${
+                    isStreaming ? 'max-h-72 overflow-y-auto' : ''
+                  }`}
+                >
+                  {thinkingText}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {toolCalls.length > 0 && (
           <div className="space-y-1.5">
             {toolCalls.length >= 2 ? (
@@ -331,7 +399,7 @@ export const MessageBubble = memo(function MessageBubble({
           />
         )}
 
-        {(message.content || isStreaming) && (
+        {(message.content || (isStreaming && (runningTool || !thinkingText))) && (
           <div className="min-h-[28px] py-0.5 text-[16px] leading-[1.7] text-cx-text">
             {message.content ? (
               <div className="markdown-body">

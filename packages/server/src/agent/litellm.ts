@@ -30,6 +30,7 @@ export type OpenAIChatMessage =
 
 export interface LiteLLMStreamResult {
   content: string;
+  thinking: string;
   toolCalls: AccumulatedToolCall[];
   finishReason: string | null;
 }
@@ -40,6 +41,7 @@ interface StreamChunkPayload {
     delta?: {
       content?: string | null;
       reasoning_content?: string | null;
+      reasoning?: string | null;
       tool_calls?: Array<{
         index?: number;
         id?: string;
@@ -53,6 +55,7 @@ interface StreamChunkPayload {
     message?: {
       content?: string | null;
       reasoning_content?: string | null;
+      reasoning?: string | null;
       tool_calls?: Array<{
         id?: string;
         type?: string;
@@ -66,19 +69,145 @@ interface StreamChunkPayload {
   }>;
 }
 
+const OPEN_THINK_TAGS = ['<think>', '<thinking>'];
+const CLOSE_THINK_TAGS = ['</think>', '</thinking>'];
+
+function createThinkTagSplitter(
+  onContent: (delta: string) => void,
+  onThinking: (delta: string) => void,
+) {
+  let pending = '';
+  let insideThink = false;
+  let activeCloseTag = '</think>';
+  let trimLeadingContentWhitespace = false;
+
+  const emitContent = (text: string) => {
+    if (!text) return;
+    let out = text;
+    if (trimLeadingContentWhitespace) {
+      out = out.replace(/^\s+/, '');
+      if (!out) return;
+      trimLeadingContentWhitespace = false;
+    }
+    onContent(out);
+  };
+
+  const matchTagPrefixLength = (lower: string, tags: string[]): number => {
+    for (const tag of tags) {
+      if (tag.startsWith(lower) && lower.length < tag.length) {
+        return lower.length;
+      }
+    }
+    return 0;
+  };
+
+  const drain = (flushAll: boolean) => {
+    while (pending.length > 0) {
+      const lower = pending.toLowerCase();
+      if (insideThink) {
+        const closeIdx = lower.indexOf(activeCloseTag);
+        if (closeIdx !== -1) {
+          if (closeIdx > 0) {
+            onThinking(pending.slice(0, closeIdx));
+          }
+          pending = pending.slice(closeIdx + activeCloseTag.length);
+          insideThink = false;
+          trimLeadingContentWhitespace = true;
+          continue;
+        }
+        const lastLt = pending.lastIndexOf('<');
+        if (!flushAll && lastLt !== -1) {
+          const tail = lower.slice(lastLt);
+          if (tail.length < activeCloseTag.length && activeCloseTag.startsWith(tail)) {
+            if (lastLt > 0) {
+              onThinking(pending.slice(0, lastLt));
+              pending = pending.slice(lastLt);
+            }
+            break;
+          }
+        }
+        onThinking(pending);
+        pending = '';
+      } else {
+        let bestIdx = -1;
+        let matchedTag = '';
+        for (let i = 0; i < OPEN_THINK_TAGS.length; i += 1) {
+          const tag = OPEN_THINK_TAGS[i];
+          const idx = lower.indexOf(tag);
+          if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+            bestIdx = idx;
+            matchedTag = tag;
+            activeCloseTag = CLOSE_THINK_TAGS[i];
+          }
+        }
+        if (bestIdx !== -1) {
+          if (bestIdx > 0) {
+            emitContent(pending.slice(0, bestIdx));
+          }
+          pending = pending.slice(bestIdx + matchedTag.length);
+          insideThink = true;
+          continue;
+        }
+        const lastLt = pending.lastIndexOf('<');
+        if (!flushAll && lastLt !== -1) {
+          const tail = lower.slice(lastLt);
+          if (tail.length <= 10 && matchTagPrefixLength(tail, OPEN_THINK_TAGS) > 0) {
+            if (lastLt > 0) {
+              emitContent(pending.slice(0, lastLt));
+              pending = pending.slice(lastLt);
+            }
+            break;
+          }
+        }
+        emitContent(pending);
+        pending = '';
+      }
+    }
+  };
+
+  return {
+    push(chunk: string) {
+      if (!chunk) return;
+      pending += chunk;
+      drain(false);
+    },
+    flush() {
+      drain(true);
+    },
+  };
+}
+
 function parseNonStreamingCompletion(
   payload: StreamChunkPayload,
   onTextDelta?: (delta: string) => void,
+  onThinkingDelta?: (delta: string) => void,
 ): LiteLLMStreamResult {
   if (payload.error?.message) {
     throw new Error(`LiteLLM hatası: ${payload.error.message}`);
   }
   const choice = payload.choices?.[0];
   const msg = choice?.message;
-  const content = msg?.content ?? msg?.reasoning_content ?? '';
-  if (content) {
-    onTextDelta?.(content);
+  const rawReasoning = msg?.reasoning_content ?? msg?.reasoning ?? '';
+  let content = '';
+  let thinking = rawReasoning;
+
+  if (rawReasoning) {
+    onThinkingDelta?.(rawReasoning);
   }
+
+  const splitter = createThinkTagSplitter(
+    (delta) => {
+      content += delta;
+      onTextDelta?.(delta);
+    },
+    (delta) => {
+      thinking += delta;
+      onThinkingDelta?.(delta);
+    },
+  );
+  splitter.push(msg?.content ?? '');
+  splitter.flush();
+
   const toolCalls: AccumulatedToolCall[] = (msg?.tool_calls ?? []).map((tc, idx) => ({
     id: tc.id || `call_${idx}`,
     type: 'function',
@@ -90,8 +219,16 @@ function parseNonStreamingCompletion(
           : JSON.stringify(tc.function?.arguments ?? {}),
     },
   }));
+
+  if (!content && thinking && toolCalls.length === 0) {
+    content = thinking;
+    thinking = '';
+    onTextDelta?.(content);
+  }
+
   return {
     content,
+    thinking,
     toolCalls,
     finishReason: choice?.finish_reason ?? null,
   };
@@ -99,12 +236,13 @@ function parseNonStreamingCompletion(
 
 /**
  * Parses an OpenAI-compatible SSE stream (from LiteLLM), invoking onTextDelta
- * incrementally and accumulating fragmented delta.tool_calls by index.
+ * and onThinkingDelta incrementally and accumulating fragmented delta.tool_calls by index.
  * Also handles proxies that ignore stream=true and return a single JSON object.
  */
 export async function parseLiteLLMStream(
   body: ReadableStream<Uint8Array>,
   onTextDelta?: (delta: string) => void,
+  onThinkingDelta?: (delta: string) => void,
 ): Promise<LiteLLMStreamResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -112,9 +250,20 @@ export async function parseLiteLLMStream(
   let rawCaptured = '';
   let sawSseDataLine = false;
   let content = '';
-  let reasoningFallback = '';
+  let thinking = '';
   let finishReason: string | null = null;
   const toolCallsByIndex = new Map<number, AccumulatedToolCall>();
+
+  const splitter = createThinkTagSplitter(
+    (delta) => {
+      content += delta;
+      onTextDelta?.(delta);
+    },
+    (delta) => {
+      thinking += delta;
+      onThinkingDelta?.(delta);
+    },
+  );
 
   const processLine = (rawLine: string) => {
     const line = rawLine.trim();
@@ -144,11 +293,14 @@ export async function parseLiteLLMStream(
     const delta = choice.delta;
     if (!delta) return;
 
+    const reasoningChunk = delta.reasoning_content ?? delta.reasoning;
+    if (typeof reasoningChunk === 'string' && reasoningChunk.length > 0) {
+      thinking += reasoningChunk;
+      onThinkingDelta?.(reasoningChunk);
+    }
+
     if (typeof delta.content === 'string' && delta.content.length > 0) {
-      content += delta.content;
-      onTextDelta?.(delta.content);
-    } else if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
-      reasoningFallback += delta.reasoning_content;
+      splitter.push(delta.content);
     }
 
     if (Array.isArray(delta.tool_calls)) {
@@ -209,22 +361,25 @@ export async function parseLiteLLMStream(
   if (!sawSseDataLine && rawCaptured.trim().startsWith('{')) {
     try {
       const parsed = JSON.parse(rawCaptured.trim()) as StreamChunkPayload;
-      return parseNonStreamingCompletion(parsed, onTextDelta);
+      return parseNonStreamingCompletion(parsed, onTextDelta, onThinkingDelta);
     } catch {
       // fall through
     }
   }
 
+  splitter.flush();
+
   const toolCalls = Array.from(toolCallsByIndex.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, tc]) => tc);
 
-  if (!content && reasoningFallback && toolCalls.length === 0) {
-    content = reasoningFallback;
-    onTextDelta?.(reasoningFallback);
+  if (!content && thinking && toolCalls.length === 0) {
+    content = thinking;
+    thinking = '';
+    onTextDelta?.(content);
   }
 
-  return { content, toolCalls, finishReason };
+  return { content, thinking, toolCalls, finishReason };
 }
 
 export async function callLiteLLMChatStream(params: {
@@ -233,6 +388,7 @@ export async function callLiteLLMChatStream(params: {
   tools: OpenAIToolSchema[];
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  onThinkingDelta?: (delta: string) => void;
 }): Promise<LiteLLMStreamResult> {
   const cfg = getLiteLLMConfig();
   if (!cfg.isConfigured) {
@@ -283,7 +439,11 @@ export async function callLiteLLMChatStream(params: {
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (contentType.includes('application/json')) {
     const json = (await res.json()) as StreamChunkPayload;
-    const parsed = parseNonStreamingCompletion(json, params.onTextDelta);
+    const parsed = parseNonStreamingCompletion(
+      json,
+      params.onTextDelta,
+      params.onThinkingDelta,
+    );
     console.log(
       `[litellm] JSON yanıt tamamlandı (${Date.now() - startedAt}ms) | chars=${parsed.content.length} | toolCalls=${parsed.toolCalls.length}`,
     );
@@ -297,6 +457,7 @@ export async function callLiteLLMChatStream(params: {
   const streamed = await parseLiteLLMStream(
     res.body as unknown as ReadableStream<Uint8Array>,
     params.onTextDelta,
+    params.onThinkingDelta,
   );
   console.log(
     `[litellm] SSE yanıt tamamlandı (${Date.now() - startedAt}ms) | chars=${streamed.content.length} | toolCalls=${streamed.toolCalls.length}`,
