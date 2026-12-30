@@ -99,7 +99,10 @@ export function App() {
   const [viewMode, setViewMode] = useState<'chat' | 'map'>('chat');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+      const saved = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+      return window.innerWidth < 768;
     } catch {
       return false;
     }
@@ -780,9 +783,17 @@ export function App() {
         : 'grid-cols-2 grid-rows-2';
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-cx-bg text-cx-text">
+      {!sidebarCollapsed && (
+        <div
+          onClick={toggleSidebar}
+          aria-hidden="true"
+          className="fixed inset-0 z-30 bg-black/55 md:hidden"
+        />
+      )}
       <Sidebar
         collapsed={sidebarCollapsed}
+        onCloseMobile={toggleSidebar}
         conversations={conversations}
         activeConversationId={activeConvId}
         openPaneIds={splitLayout.paneIds}
@@ -805,7 +816,7 @@ export function App() {
         onOpenMcpModal={handleOpenMcpModal}
       />
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-cx-bg">
         <HeaderBar
           modelOptions={modelOptions}
           activeModel={settings.activeModel}
@@ -868,7 +879,7 @@ export function App() {
           />
         ) : (
           <div
-            className={`grid min-h-0 flex-1 ${gridClass} ${isSplitMode ? 'gap-1.5 bg-slate-900/80 p-1.5' : ''}`}
+            className={`grid min-h-0 flex-1 ${gridClass} ${isSplitMode ? 'gap-2 bg-cx-divider/70 p-2' : ''}`}
           >
             {splitLayout.paneIds.map((paneConvId, paneIdx) => {
               const paneMessages = paneConvId
@@ -928,29 +939,29 @@ export function App() {
                       void handleOpenInSplit(droppedId, paneIdx);
                     }
                   }}
-                  className={`relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-slate-950 ${spanClass} ${
+                  className={`relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-cx-bg ${spanClass} ${
                     isSplitMode
-                      ? `rounded-xl border transition-colors ${
+                      ? `rounded-xl border transition-colors duration-150 ${
                           isFocused
-                            ? 'border-cyan-500/50 ring-1 ring-cyan-500/20'
-                            : 'border-slate-800/90'
+                            ? 'border-cx-accent/55'
+                            : 'border-cx-border'
                         }`
                       : ''
                   }`}
                 >
                   {isSplitMode && (
-                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/80 px-3 py-1.5">
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-cx-divider bg-cx-header px-3 py-1.5">
                       <div className="flex min-w-0 items-center gap-2">
                         <span
                           className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] font-semibold ${
                             isFocused
-                              ? 'bg-cyan-500/25 text-cyan-300'
-                              : 'bg-slate-800 text-slate-400'
+                              ? 'bg-cx-accent/20 text-cx-accent'
+                              : 'bg-cx-surface text-cx-text-muted'
                           }`}
                         >
                           {paneIdx + 1}
                         </span>
-                        <span className="truncate text-xs font-medium text-slate-200">
+                        <span className="truncate text-[13px] font-medium text-cx-text">
                           {paneTitle}
                         </span>
                         {paneRun?.pendingApproval ? (
@@ -970,7 +981,7 @@ export function App() {
                             e.stopPropagation();
                             setSplitLayout((prev) => maximizeSplitPane(prev, paneIdx));
                           }}
-                          className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                          className="rounded p-1 text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
                         </button>
@@ -981,7 +992,7 @@ export function App() {
                             e.stopPropagation();
                             setSplitLayout((prev) => closeSplitPane(prev, paneIdx));
                           }}
-                          className="rounded p-1 text-slate-400 transition hover:bg-rose-500/15 hover:text-rose-300"
+                          className="rounded p-1 text-cx-text-muted transition-colors duration-150 hover:bg-rose-500/15 hover:text-rose-300"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -1031,17 +1042,17 @@ export function App() {
 
                   {draggingConvId !== null && (
                     <div
-                      className={`pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed transition-all ${
+                      className={`pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-xl border-2 border-dashed transition-colors duration-150 ${
                         isHoveredDrop
-                          ? 'border-cyan-400 bg-cyan-950/55 backdrop-blur-[1px]'
-                          : 'border-slate-700/80 bg-slate-950/35'
+                          ? 'border-cx-accent bg-cx-active/70'
+                          : 'border-cx-border bg-cx-bg/65'
                       }`}
                     >
                       <div
-                        className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium shadow-lg ${
+                        className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium shadow-md shadow-black/25 ${
                           isHoveredDrop
-                            ? 'bg-cyan-600 text-white'
-                            : 'border border-slate-700 bg-slate-900/95 text-slate-200'
+                            ? 'bg-[#0891B2] text-cx-text'
+                            : 'border border-cx-border bg-cx-surface text-cx-text'
                         }`}
                       >
                         <Columns2 className="h-4 w-4" />
@@ -1061,20 +1072,20 @@ export function App() {
         <div
           key={toast.id}
           role="status"
-          className={`animate-toast-in fixed bottom-5 right-5 z-[60] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-2xl backdrop-blur-md ${
+          className={`animate-toast-in fixed bottom-5 right-5 z-[60] flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium shadow-md shadow-black/25 ${
             toast.tone === 'success'
-              ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
+              ? 'border-emerald-500/35 bg-cx-surface text-emerald-300'
               : toast.tone === 'error'
-                ? 'border-rose-500/45 bg-rose-950/90 text-rose-200'
-                : 'border-slate-700/90 bg-slate-900/95 text-slate-200'
+                ? 'border-rose-500/40 bg-cx-surface text-rose-300'
+                : 'border-cx-border bg-cx-surface text-cx-text'
           }`}
         >
           {toast.tone === 'success' ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            <CheckCircle2 className="h-4 w-4 text-cx-success" />
           ) : toast.tone === 'error' ? (
-            <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+            <ShieldAlert className="h-4 w-4 text-cx-error" />
           ) : (
-            <Info className="h-3.5 w-3.5 text-cyan-400" />
+            <Info className="h-4 w-4 text-cx-accent" />
           )}
           <span>{toast.message}</span>
         </div>

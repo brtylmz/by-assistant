@@ -254,8 +254,8 @@ export function NotesPromptModal({
         {tab === 'prompt' ? (
           <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-5">
             <p className="text-xs text-slate-400">
-              Asistanın rolünü, dilini, çalışma alışkanlıklarını ve API Gateway
-              önceliklerini buradan özelleştirebilirsiniz.
+              Asistanın rolünü, dilini, çalışma alışkanlıklarını ve önceliklerini buradan
+              özelleştirebilirsiniz.
             </p>
             <textarea
               rows={13}
@@ -476,7 +476,7 @@ export function NotesPromptModal({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Örn: API Gateway Jira Board Karşılıkları"
+                  placeholder="Örn: Takım Jira Board Karşılıkları"
                   className="w-full rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
                 />
               </div>
@@ -515,7 +515,7 @@ export function NotesPromptModal({
                   rows={6}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  placeholder="Örn: - **Klon Dizini**: ~/works/apigw\n- **Ödeme Board**: Jira Project PAYGW"
+                  placeholder="Örn: - **Klon Dizini**: ~/works/projeler\n- **Takım Board**: Jira Project TEAM"
                   className="w-full rounded-lg border border-slate-800 bg-slate-900 p-2.5 text-xs leading-relaxed text-slate-100 outline-none focus:border-cyan-500"
                 />
               </div>

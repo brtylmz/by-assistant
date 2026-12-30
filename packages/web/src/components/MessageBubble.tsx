@@ -1,6 +1,5 @@
 import type { ChatMessage, ToolCallTrace } from '@by-assistant/shared';
 import {
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -17,6 +16,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { summarizeToolCall } from '../workflowMap.js';
 import { ApprovalCard } from './ApprovalCard.js';
+import { CortexLogo } from './CortexLogo.js';
 import { ToolCallCard } from './ToolCallCard.js';
 
 interface MessageBubbleProps {
@@ -57,19 +57,19 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
   };
 
   return (
-    <div className="group my-3 overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
-      <div className="flex items-center justify-between border-b border-slate-800/80 bg-slate-900/75 px-3 py-1.5 text-[11px] text-slate-400">
+    <div className="group my-3.5 overflow-hidden rounded-[12px] border border-cx-border bg-[#0D0D0F]">
+      <div className="flex items-center justify-between border-b border-cx-divider bg-cx-surface px-3.5 py-2 text-[12px] text-cx-text-muted">
         <span className="font-mono lowercase">{className?.replace('language-', '') || 'text'}</span>
         <button
           type="button"
           onClick={copy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check className="h-3.5 w-3.5 text-cx-success" /> : <Copy className="h-3.5 w-3.5" />}
           {copied ? 'Kopyalandı' : 'Kopyala'}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3.5 font-mono text-xs leading-relaxed text-slate-200">
+      <pre className="overflow-x-auto p-4 font-mono text-[14px] leading-[1.6] text-cx-text">
         <code>{text}</code>
       </pre>
     </div>
@@ -88,7 +88,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   table({ children, ...props }) {
     return (
-      <div className="my-3 overflow-x-auto rounded-lg border border-slate-800/90">
+      <div className="my-4 overflow-x-auto rounded-[10px] border border-cx-border bg-cx-surface/40">
         <table {...props}>{children}</table>
       </div>
     );
@@ -134,18 +134,18 @@ export const MessageBubble = memo(function MessageBubble({
   if (isUser) {
     return (
       <div className="group flex justify-end gap-3">
-        <div className="flex max-w-2xl flex-col items-end gap-1">
-          <div className="whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-cyan-600/20 px-4 py-3 text-sm leading-relaxed text-slate-100 ring-1 ring-cyan-500/30">
+        <div className="flex max-w-[85%] flex-col items-end gap-1.5 @md:max-w-[75%]">
+          <div className="whitespace-pre-wrap break-words rounded-[18px] rounded-tr-[4px] border border-cx-border bg-cx-active px-4 py-3 text-[16px] leading-[1.65] text-cx-text">
             {message.content}
           </div>
-          <div className="flex items-center gap-1.5 px-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-            {timeLabel && <span className="text-[10px] text-slate-500">{timeLabel}</span>}
+          <div className="flex items-center gap-1.5 px-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+            {timeLabel && <span className="text-[11px] text-cx-text-muted">{timeLabel}</span>}
             {onReusePrompt && (
               <button
                 type="button"
                 title="Düzenle / Tekrar kullan"
                 onClick={() => onReusePrompt(message.content)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
               >
                 <PencilLine className="h-3 w-3" />
                 Düzenle
@@ -155,10 +155,10 @@ export const MessageBubble = memo(function MessageBubble({
               type="button"
               title="Mesajı kopyala"
               onClick={handleCopyMessage}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
             >
               {copiedMsg ? (
-                <Check className="h-3 w-3 text-emerald-400" />
+                <Check className="h-3 w-3 text-cx-success" />
               ) : (
                 <Copy className="h-3 w-3" />
               )}
@@ -166,7 +166,7 @@ export const MessageBubble = memo(function MessageBubble({
             </button>
           </div>
         </div>
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-300">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cx-divider bg-cx-surface text-cx-text-secondary">
           <User className="h-4 w-4" />
         </div>
       </div>
@@ -185,36 +185,36 @@ export const MessageBubble = memo(function MessageBubble({
 
   return (
     <div className="group flex items-start gap-3">
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-500/30">
-        <Bot className="h-4 w-4" />
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cx-border bg-cx-surface text-cx-accent">
+        <CortexLogo className="h-4 w-4" />
       </div>
 
-      <div className="min-w-0 flex-1 space-y-2">
+      <div className="min-w-0 flex-1 space-y-2.5">
         {toolCalls.length > 0 && (
           <div className="space-y-1.5">
             {toolCalls.length >= 2 ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/50 px-2.5 py-1.5 text-[11px] text-slate-300">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cx-divider bg-cx-surface/80 px-2.5 py-1.5 text-[12px] text-cx-text-secondary">
                 <button
                   type="button"
                   onClick={() => setToolsExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1.5 font-medium transition hover:text-white"
+                  className="inline-flex items-center gap-1.5 font-medium transition-colors duration-150 hover:text-cx-text"
                 >
                   {effectiveToolsExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                    <ChevronDown className="h-3.5 w-3.5 text-cx-text-muted" />
                   ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                    <ChevronRight className="h-3.5 w-3.5 text-cx-text-muted" />
                   )}
-                  <Wrench className="h-3 w-3 text-emerald-400" />
+                  <Wrench className="h-3.5 w-3.5 text-cx-success" />
                   <span>{toolCalls.length} araç çalıştırıldı</span>
                   {durationLabel && (
-                    <span className="font-mono text-[10px] text-slate-500">· {durationLabel}</span>
+                    <span className="font-mono text-[11px] text-cx-text-muted">· {durationLabel}</span>
                   )}
                 </button>
                 {onOpenMap && (
                   <button
                     type="button"
                     onClick={onOpenMap}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+                    className="inline-flex items-center gap-1 rounded-md border border-cx-success/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-cx-success transition-colors duration-150 hover:bg-emerald-500/20"
                   >
                     <Network className="h-3 w-3" />
                     Haritada Gör
@@ -242,7 +242,7 @@ export const MessageBubble = memo(function MessageBubble({
         )}
 
         {(message.content || isStreaming) && (
-          <div className="rounded-2xl rounded-tl-sm border border-slate-800/80 bg-slate-900/60 px-4 py-3.5 text-sm text-slate-200">
+          <div className="min-h-[28px] py-0.5 text-[16px] leading-[1.7] text-cx-text">
             {message.content ? (
               <div className="markdown-body">
                 <ReactMarkdown
@@ -252,17 +252,17 @@ export const MessageBubble = memo(function MessageBubble({
                   {message.content}
                 </ReactMarkdown>
                 {isStreaming && (
-                  <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-cyan-400 align-middle" />
+                  <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-cx-accent align-middle" />
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-2 text-xs text-slate-400">
+              <div className="flex items-center gap-2 text-[14px] text-cx-text-secondary">
                 <span
                   className={`inline-block h-2 w-2 animate-pulse rounded-full ${
-                    runningTool ? 'bg-emerald-400' : 'bg-cyan-400'
+                    runningTool ? 'bg-cx-success' : 'bg-cx-accent'
                   }`}
                 />
-                <span className={runningTool ? 'text-emerald-300' : 'text-slate-400'}>
+                <span className={runningTool ? 'text-cx-success' : 'text-cx-text-secondary'}>
                   {runningTool
                     ? `${runningTool.serverLabel} · ${summarizeToolCall(runningTool)}`
                     : 'Düşünüyor ve araçları hazırlıyor...'}
@@ -273,16 +273,18 @@ export const MessageBubble = memo(function MessageBubble({
         )}
 
         {message.askUser && (
-          <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 p-3.5">
+          <div className="rounded-[12px] border border-cx-accent/30 bg-cx-surface p-4">
             <div className="flex items-start gap-2.5">
-              <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+              <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-cx-accent" />
               <div className="flex-1 space-y-2">
-                <div className="text-xs font-semibold text-cyan-200">
+                <div className="text-[12px] font-semibold text-cx-accent">
                   Asistanın Sorusu
                 </div>
-                <div className="text-sm text-slate-100">{message.askUser.question}</div>
+                <div className="text-[15px] leading-relaxed text-cx-text">
+                  {message.askUser.question}
+                </div>
                 {message.askUser.context && (
-                  <div className="text-xs text-slate-400">{message.askUser.context}</div>
+                  <div className="text-[13px] text-cx-text-secondary">{message.askUser.context}</div>
                 )}
                 {message.askUser.options && message.askUser.options.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1">
@@ -291,7 +293,7 @@ export const MessageBubble = memo(function MessageBubble({
                         key={opt}
                         type="button"
                         onClick={() => onSelectAskOption?.(opt)}
-                        className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+                        className="rounded-lg border border-cx-accent/35 bg-cx-active px-3 py-1.5 text-[13px] font-medium text-cx-accent transition-colors duration-150 hover:bg-cx-hover"
                       >
                         {opt}
                       </button>
@@ -304,15 +306,15 @@ export const MessageBubble = memo(function MessageBubble({
         )}
 
         {!isStreaming && message.content && (
-          <div className="flex flex-wrap items-center gap-1.5 px-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
-            {timeLabel && <span className="text-[10px] text-slate-500">{timeLabel}</span>}
+          <div className="flex flex-wrap items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+            {timeLabel && <span className="text-[11px] text-cx-text-muted">{timeLabel}</span>}
             <button
               type="button"
               onClick={handleCopyMessage}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
             >
               {copiedMsg ? (
-                <Check className="h-3 w-3 text-emerald-400" />
+                <Check className="h-3 w-3 text-cx-success" />
               ) : (
                 <Copy className="h-3 w-3" />
               )}
@@ -322,7 +324,7 @@ export const MessageBubble = memo(function MessageBubble({
               <button
                 type="button"
                 onClick={() => onRegenerate(regeneratePrompt)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
               >
                 <RotateCcw className="h-3 w-3" />
                 Tekrar Üret
@@ -332,7 +334,7 @@ export const MessageBubble = memo(function MessageBubble({
               <button
                 type="button"
                 onClick={onOpenMap}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-emerald-300/90 transition hover:bg-emerald-500/15 hover:text-emerald-200"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-cx-success/90 transition-colors duration-150 hover:bg-emerald-500/15 hover:text-cx-success"
               >
                 <Network className="h-3 w-3" />
                 Haritada Gör

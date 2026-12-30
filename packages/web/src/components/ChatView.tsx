@@ -13,12 +13,12 @@ import {
   Plus,
   Search,
   Send,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { summarizeToolCall } from '../workflowMap.js';
+import { CortexLogo } from './CortexLogo.js';
 import { MessageBubble } from './MessageBubble.js';
 
 const MESSAGE_PAGE_SIZE = 40;
@@ -109,6 +109,8 @@ export function ChatView({
     [messages, hiddenCount],
   );
 
+  const isEmpty = messages.length === 0 && !streamingMessage;
+
   const setInput = useCallback(
     (next: string) => {
       setDraftsByConv((prev) => ({ ...prev, [draftKey]: next }));
@@ -124,14 +126,15 @@ export function ChatView({
   const menuVisible = templateMenuOpen || slashQuery !== null;
   const effectiveSearch = (slashQuery !== null ? slashQuery : templateSearch).trim().toLowerCase();
 
-  // Auto-resize composer textarea cleanly up to 176px
+  // Auto-resize composer textarea cleanly up to 184px
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const nextHeight = Math.min(176, Math.max(36, el.scrollHeight));
+    const minHeight = isEmpty && !compact ? 56 : 32;
+    const nextHeight = Math.min(184, Math.max(minHeight, el.scrollHeight));
     el.style.height = `${nextHeight}px`;
-  }, [input, compact, conversationId]);
+  }, [input, compact, conversationId, isEmpty]);
 
   useEffect(() => {
     if (!menuVisible) return;
@@ -297,183 +300,184 @@ export function ChatView({
       const current = prev[draftKey] ?? MESSAGE_PAGE_SIZE;
       return {
         ...prev,
-        [draftKey]: showAll ? messages.length : Math.min(messages.length, current + MESSAGE_PAGE_SIZE),
+        [draftKey]: showAll
+          ? messages.length
+          : Math.min(messages.length, current + MESSAGE_PAGE_SIZE),
       };
     });
   };
 
-  const isEmpty = messages.length === 0 && !streamingMessage;
+  const errorBannerNode = errorBanner ? (
+    <div className="flex items-start justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-950/25 px-4 py-3 text-[13px] text-rose-300">
+      <span className="leading-relaxed">{errorBanner}</span>
+      {onDismissError && (
+        <button
+          type="button"
+          aria-label="Hata mesajını kapat"
+          onClick={onDismissError}
+          className="shrink-0 rounded p-0.5 text-rose-400 transition-colors duration-150 hover:bg-rose-500/20 hover:text-rose-200"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  ) : null;
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      className={`@container relative flex min-h-0 min-w-0 flex-1 flex-col bg-cx-bg ${
+        isEmpty ? 'overflow-y-auto' : 'overflow-hidden'
+      }`}
+    >
+      {/* Child 1: Welcome Hero (empty) OR Scrollable Message List (active) */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className={`flex-1 overflow-y-auto ${compact ? 'px-3 py-4' : 'px-4 py-6 sm:px-8'}`}
+        className={
+          isEmpty
+            ? `flex shrink-0 flex-col items-center ${compact ? 'px-4 pt-6 pb-4' : 'mt-auto px-4 pt-8 pb-6 @md:px-8'}`
+            : `min-h-0 flex-1 overflow-y-auto ${compact ? 'px-3 py-4' : 'px-4 py-6 @md:px-8'}`
+        }
       >
-        <div className={`mx-auto space-y-5 ${compact ? 'max-w-none' : 'max-w-4xl space-y-6'}`}>
-          {isEmpty ? (
-            <div className={compact ? 'py-6' : 'py-12'}>
-              <div className={compact ? 'mb-5 text-center' : 'mb-8 text-center'}>
-                <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-500/20 to-emerald-500/15 text-cyan-300 ring-1 ring-cyan-500/30 shadow-lg shadow-cyan-950/30">
-                  <Sparkles className="h-5 w-5" />
-                </div>
-                <h2 className={`${compact ? 'text-base' : 'text-xl'} font-semibold tracking-tight text-slate-100`}>
-                  On-Premise API Gateway Asistanına Hoş Geldin
-                </h2>
-                <p className="mx-auto mt-2 max-w-xl text-xs leading-relaxed text-slate-400 sm:text-sm">
-                  Jira, Confluence, GitLab, Concourse CI/CD, lokal dosyalar, OpenSearch ve
-                  InfluxDB v1 üzerinde MCP araçlarıyla analiz yapabilir; kod klonlayıp
-                  düzenleyebilirim.
-                </p>
+        {isEmpty ? (
+          <div className={`mx-auto w-full text-center ${compact ? 'max-w-none' : 'max-w-[880px]'}`}>
+            <div
+              className={`mx-auto mb-4 flex items-center justify-center rounded-2xl border border-cx-border bg-cx-surface text-cx-accent ${
+                compact ? 'h-12 w-12' : 'h-[52px] w-[52px]'
+              }`}
+            >
+              <CortexLogo className={compact ? 'h-6 w-6' : 'h-7 w-7'} />
+            </div>
+            <h2
+              className={`font-semibold leading-tight tracking-[-0.02em] text-cx-text ${
+                compact ? 'text-xl' : 'text-[26px] @sm:text-[32px]'
+              }`}
+            >
+              Bugün ne üzerinde çalışıyoruz?
+            </h2>
+            <p
+              className={`mx-auto mt-2.5 max-w-[600px] leading-[1.6] text-cx-text-secondary ${
+                compact ? 'text-[13px]' : 'text-[15px]'
+              }`}
+            >
+              Bağlı servisler üzerinden görevlerinizi yönetebilir, sistemleri analiz edebilir ve
+              kod üzerinde çalışabilirim.
+            </p>
 
-                {!compact && (servers.length > 0 || onOpenMap) && (
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                    {servers.length > 0 && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/90 px-3 py-1 text-[11px] font-medium text-slate-300">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                        {readyServersCount}/{availableServersCount} MCP sunucusu hazır
-                      </span>
-                    )}
-                    {onOpenMap && (
-                      <button
-                        type="button"
-                        onClick={onOpenMap}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
-                      >
-                        <Network className="h-3.5 w-3.5" />
-                        Canlı Haritayı Aç
-                      </button>
-                    )}
-                  </div>
+            {!compact && (servers.length > 0 || onOpenMap) && (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {servers.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-cx-divider bg-cx-surface px-3 py-1 text-[12px] font-medium text-cx-text-secondary">
+                    <span className="h-1.5 w-1.5 rounded-full bg-cx-success" />
+                    {readyServersCount}/{availableServersCount} MCP sunucusu hazır
+                  </span>
+                )}
+                {onOpenMap && (
+                  <button
+                    type="button"
+                    onClick={onOpenMap}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-cx-border bg-cx-surface px-3 py-1 text-[12px] font-medium text-cx-text-secondary transition-colors duration-150 hover:border-cx-success/40 hover:text-cx-success"
+                  >
+                    <Network className="h-3.5 w-3.5 text-cx-success" />
+                    Canlı Haritayı Aç
+                  </button>
                 )}
               </div>
-
-              <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'gap-3 sm:grid-cols-2'}`}>
-                {starterCards.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onSendMessage(item.prompt)}
-                    className={`group rounded-xl border border-slate-800/90 bg-slate-900/65 text-left transition hover:-translate-y-0.5 hover:border-cyan-500/45 hover:bg-slate-900 hover:shadow-lg hover:shadow-black/30 ${compact ? 'p-3' : 'p-4'}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-slate-100 transition group-hover:text-cyan-200">
-                        {item.title}
-                      </span>
-                      {item.category && (
-                        <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
-                          {item.category}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-400">
-                      {item.prompt}
-                    </div>
-                  </button>
-                ))}
+            )}
+          </div>
+        ) : (
+          <div className={`mx-auto ${compact ? 'max-w-none space-y-5' : 'max-w-[860px] space-y-7'}`}>
+            {hiddenCount > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-cx-divider bg-cx-surface/70 px-3 py-2 text-[12px] text-cx-text-secondary">
+                <button
+                  type="button"
+                  onClick={() => handleShowMoreMessages(false)}
+                  className="rounded-lg border border-cx-accent/35 bg-cx-accent/10 px-2.5 py-1 font-medium text-cx-accent transition-colors duration-150 hover:bg-cx-accent/15"
+                >
+                  Önceki {hiddenCount} mesajdan +{Math.min(MESSAGE_PAGE_SIZE, hiddenCount)} göster
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleShowMoreMessages(true)}
+                  className="rounded-lg border border-cx-border px-2.5 py-1 font-medium text-cx-text-secondary transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
+                >
+                  Tümünü göster
+                </button>
               </div>
-            </div>
-          ) : (
-            <>
-              {hiddenCount > 0 && (
-                <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-800/80 bg-slate-900/55 px-3 py-2 text-xs text-slate-300">
-                  <button
-                    type="button"
-                    onClick={() => handleShowMoreMessages(false)}
-                    className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 font-medium text-cyan-200 transition hover:bg-cyan-500/20"
-                  >
-                    Önceki {hiddenCount} mesajdan +{Math.min(MESSAGE_PAGE_SIZE, hiddenCount)} göster
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleShowMoreMessages(true)}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
-                  >
-                    Tümünü göster
-                  </button>
-                </div>
-              )}
+            )}
 
-              {visibleMessages.map((msg, idx) => {
-                const absIdx = hiddenCount + idx;
-                const prevUser =
-                  msg.role === 'assistant' && absIdx > 0 && messages[absIdx - 1]?.role === 'user'
-                    ? messages[absIdx - 1]
-                    : null;
-                const isLastAssistant = msg.role === 'assistant' && absIdx === messages.length - 1;
+            {visibleMessages.map((msg, idx) => {
+              const absIdx = hiddenCount + idx;
+              const prevUser =
+                msg.role === 'assistant' && absIdx > 0 && messages[absIdx - 1]?.role === 'user'
+                  ? messages[absIdx - 1]
+                  : null;
+              const isLastAssistant = msg.role === 'assistant' && absIdx === messages.length - 1;
 
-                return (
-                  <MessageBubble
-                    key={msg.id}
-                    message={msg}
-                    canRegenerate={Boolean(!isBusy && isLastAssistant && prevUser)}
-                    regeneratePrompt={prevUser?.content}
-                    onRegenerate={handleRegenerate}
-                    onReusePrompt={handleReusePrompt}
-                    onOpenMap={onOpenMap}
-                    onSelectAskOption={handleSelectAskOption}
-                  />
-                );
-              })}
-
-              {streamingMessage && (
+              return (
                 <MessageBubble
-                  message={streamingMessage}
-                  isStreaming
-                  pendingApproval={pendingApproval}
-                  onApprovalDecision={onApprovalDecision}
+                  key={msg.id}
+                  message={msg}
+                  canRegenerate={Boolean(!isBusy && isLastAssistant && prevUser)}
+                  regeneratePrompt={prevUser?.content}
+                  onRegenerate={handleRegenerate}
+                  onReusePrompt={handleReusePrompt}
                   onOpenMap={onOpenMap}
                   onSelectAskOption={handleSelectAskOption}
                 />
-              )}
-            </>
-          )}
+              );
+            })}
 
-          {errorBanner && (
-            <div className="flex items-start justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-950/30 px-4 py-3 text-xs text-rose-300">
-              <span className="leading-relaxed">{errorBanner}</span>
-              {onDismissError && (
-                <button
-                  type="button"
-                  aria-label="Hata mesajını kapat"
-                  onClick={onDismissError}
-                  className="shrink-0 rounded p-0.5 text-rose-400 transition hover:bg-rose-500/20 hover:text-rose-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+            {streamingMessage && (
+              <MessageBubble
+                message={streamingMessage}
+                isStreaming
+                pendingApproval={pendingApproval}
+                onApprovalDecision={onApprovalDecision}
+                onOpenMap={onOpenMap}
+                onSelectAskOption={handleSelectAskOption}
+              />
+            )}
+
+            {errorBannerNode}
+          </div>
+        )}
       </div>
 
       {/* Floating Scroll-to-Bottom Button */}
-      {showScrollDown && (
+      {!isEmpty && showScrollDown && (
         <button
           type="button"
           onClick={scrollToBottom}
           aria-label="En alta in"
-          className="animate-toast-in absolute bottom-24 right-6 z-20 inline-flex items-center gap-1.5 rounded-full border border-slate-700/90 bg-slate-900/95 px-3 py-1.5 text-xs font-medium text-slate-200 shadow-xl backdrop-blur-md transition hover:border-cyan-500/50 hover:text-white"
+          className="animate-toast-in absolute bottom-28 right-6 z-20 inline-flex items-center gap-1.5 rounded-full border border-cx-border bg-cx-surface px-3 py-1.5 text-[12px] font-medium text-cx-text shadow-md shadow-black/25 transition-colors duration-150 hover:bg-cx-hover"
         >
-          {isBusy && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />}
+          {isBusy && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cx-accent" />}
           <ArrowDown className="h-3.5 w-3.5" />
           <span>En alta in</span>
         </button>
       )}
 
+      {/* Child 2: Always-mounted Composer (same position in tree prevents unmount/remount) */}
       <div
-        className={`border-t border-slate-800/80 bg-slate-950/95 backdrop-blur-md ${compact ? 'px-3 py-2.5' : 'px-4 py-3 sm:px-8'}`}
+        key="chat-composer"
+        className={
+          isEmpty
+            ? `shrink-0 ${compact ? 'px-4 pb-4' : 'px-4 pb-5 @md:px-8'}`
+            : `shrink-0 border-t border-cx-divider bg-cx-bg pb-[max(0.75rem,env(safe-area-inset-bottom))] ${
+                compact ? 'px-3 pt-2.5' : 'px-4 pt-3 @md:px-8'
+              }`
+        }
       >
         <div
           ref={templateMenuRef}
-          className={`relative mx-auto ${compact ? 'max-w-none' : 'max-w-4xl'}`}
+          className={`relative mx-auto ${compact ? 'max-w-none' : 'max-w-[880px]'}`}
         >
           {/* Live Active Tool Strip */}
           {isBusy && activeRunningTool && onOpenMap && (
-            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/30 px-3 py-1.5 text-xs">
-              <div className="flex min-w-0 items-center gap-2 text-emerald-200">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-cx-success/30 bg-cx-surface px-3 py-1.5 text-[12px]">
+              <div className="flex min-w-0 items-center gap-2 text-cx-success">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span className="truncate font-medium">
                   {activeRunningTool.serverLabel} · {summarizeToolCall(activeRunningTool)}
                 </span>
@@ -481,7 +485,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={onOpenMap}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-cx-success/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cx-success transition-colors duration-150 hover:bg-emerald-500/20"
               >
                 <Network className="h-3 w-3" />
                 Haritada İzle
@@ -490,12 +494,14 @@ export function ChatView({
           )}
 
           {menuVisible && (
-            <div className="animate-toast-in absolute bottom-full left-0 z-30 mb-2 w-full max-w-md overflow-hidden rounded-xl border border-slate-700/90 bg-slate-900 shadow-2xl">
-              <div className="flex items-center gap-2 border-b border-slate-800 px-3 py-2">
-                <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <div className="animate-toast-in absolute bottom-full left-0 z-30 mb-2 w-full max-w-md overflow-hidden rounded-xl border border-cx-border bg-cx-surface shadow-lg shadow-black/35">
+              <div className="flex items-center gap-2 border-b border-cx-divider px-3 py-2">
+                <Search className="h-3.5 w-3.5 shrink-0 text-cx-text-muted" />
                 {slashQuery !== null ? (
-                  <span className="flex-1 text-xs text-slate-300">
-                    <code className="rounded bg-slate-800 px-1 py-0.5 text-cyan-300">/{slashQuery}</code>{' '}
+                  <span className="flex-1 text-[12px] text-cx-text-secondary">
+                    <code className="rounded bg-cx-bg px-1 py-0.5 text-cx-accent">
+                      /{slashQuery}
+                    </code>{' '}
                     şablonları filtreleniyor
                   </span>
                 ) : (
@@ -505,7 +511,7 @@ export function ChatView({
                     value={templateSearch}
                     onChange={(e) => setTemplateSearch(e.target.value)}
                     placeholder="Şablon ara..."
-                    className="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none"
+                    className="flex-1 bg-transparent text-[13px] text-cx-text placeholder-cx-text-muted outline-none"
                   />
                 )}
                 {onOpenTemplatesModal && (
@@ -515,7 +521,7 @@ export function ChatView({
                       setTemplateMenuOpen(false);
                       onOpenTemplatesModal();
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-cyan-300 transition hover:bg-slate-700"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-cx-hover px-2 py-1 text-[11px] font-medium text-cx-accent transition-colors duration-150 hover:bg-cx-active"
                   >
                     <Plus className="h-3 w-3" />
                     Yönet
@@ -525,13 +531,13 @@ export function ChatView({
 
               <div className="max-h-72 overflow-y-auto p-1.5">
                 {filteredTemplates.length === 0 ? (
-                  <div className="px-3 py-5 text-center text-xs text-slate-500">
+                  <div className="px-3 py-5 text-center text-[12px] text-cx-text-muted">
                     {templates.length === 0
                       ? 'Henüz kayıtlı şablon yok.'
                       : 'Aramayla eşleşen şablon bulunamadı.'}
                   </div>
                 ) : (
-                  <ul className="space-y-1">
+                  <ul className="space-y-0.5">
                     {filteredTemplates.map((tpl) => (
                       <li key={tpl.id} className="group relative">
                         <button
@@ -544,19 +550,19 @@ export function ChatView({
                             isNearBottomRef.current = true;
                             onSendMessage(tpl.prompt);
                           }}
-                          className="w-full rounded-lg px-3 py-2 pr-9 text-left transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="w-full rounded-lg px-3 py-2 pr-9 text-left transition-colors duration-150 hover:bg-cx-hover disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-xs font-semibold text-slate-100">
+                            <span className="truncate text-[13px] font-medium text-cx-text">
                               {tpl.title}
                             </span>
                             {tpl.category && (
-                              <span className="shrink-0 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300">
+                              <span className="shrink-0 rounded-md border border-cx-border/80 bg-cx-bg px-1.5 py-0.5 text-[10px] font-medium text-cx-text-muted">
                                 {tpl.category}
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                          <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-cx-text-secondary">
                             {tpl.prompt}
                           </div>
                         </button>
@@ -570,7 +576,7 @@ export function ChatView({
                             setTemplateSearch('');
                             window.setTimeout(() => textareaRef.current?.focus(), 0);
                           }}
-                          className="absolute right-1.5 top-2 rounded p-1 text-slate-500 opacity-0 transition hover:bg-slate-700 hover:text-slate-100 group-hover:opacity-100"
+                          className="absolute right-1.5 top-2 rounded p-1 text-cx-text-muted opacity-0 transition-colors duration-150 hover:bg-cx-active hover:text-cx-text group-hover:opacity-100"
                         >
                           <PenLine className="h-3.5 w-3.5" />
                         </button>
@@ -582,23 +588,14 @@ export function ChatView({
             </div>
           )}
 
-          <div className="flex items-end gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-2 shadow-lg shadow-black/20 transition focus-within:border-cyan-500/60 focus-within:ring-1 focus-within:ring-cyan-500/20">
-            <button
-              type="button"
-              title="Hazır şablon seç veya / yazarak filtrele"
-              onClick={() => setTemplateMenuOpen((open) => !open)}
-              className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
-                menuVisible
-                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300'
-                  : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-slate-600 hover:text-white'
-              }`}
-            >
-              <BookmarkCheck className="h-3.5 w-3.5 text-cyan-400" />
-              {!compact && <span>Şablonlar</span>}
-            </button>
+          <div
+            className={`rounded-[18px] border border-cx-composer-border bg-cx-composer shadow-[0_2px_12px_rgba(0,0,0,0.22)] transition-colors duration-150 focus-within:border-cx-accent/65 ${
+              isEmpty && !compact ? 'p-4' : compact ? 'p-3' : 'px-4 py-3'
+            }`}
+          >
             <textarea
               ref={textareaRef}
-              rows={1}
+              rows={isEmpty && !compact ? 2 : 1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -612,37 +609,92 @@ export function ChatView({
                   ? 'Mesaj yazın (/ şablon)...'
                   : 'Görev verin veya / ile şablon seçin...'
               }
-              className="max-h-44 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2 text-sm leading-5 text-slate-100 placeholder-slate-500 outline-none"
+              className={`max-h-[184px] w-full resize-none overflow-y-auto bg-transparent text-cx-text placeholder-cx-text-muted outline-none ${
+                compact ? 'text-[14px] leading-5' : 'text-[16px] leading-[1.55]'
+              }`}
             />
-            {isBusy ? (
-              <button
-                type="button"
-                onClick={onStopRun}
-                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-medium text-white transition hover:bg-rose-500"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-                {!compact && 'Durdur'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!input.trim()}
-                onClick={submit}
-                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-cyan-600 px-3 text-xs font-medium text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                {!compact && 'Gönder'}
-              </button>
-            )}
+
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  title="Hazır şablon seç veya / yazarak filtrele"
+                  onClick={() => setTemplateMenuOpen((open) => !open)}
+                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border px-3 text-[13px] font-medium transition-colors duration-150 max-md:min-h-[44px] ${
+                    menuVisible
+                      ? 'border-cx-accent/55 bg-cx-active text-cx-accent'
+                      : 'border-cx-border bg-cx-surface text-cx-text-secondary hover:bg-cx-hover hover:text-cx-text'
+                  }`}
+                >
+                  <BookmarkCheck className="h-4 w-4 text-cx-accent" />
+                  {!compact && <span>Şablonlar</span>}
+                </button>
+              </div>
+
+              {isBusy ? (
+                <button
+                  type="button"
+                  onClick={onStopRun}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[12px] bg-rose-600 px-3.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-rose-500 max-md:min-h-[44px]"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  {!compact && 'Durdur'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!input.trim()}
+                  onClick={submit}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[12px] bg-cx-accent px-3.5 text-[13px] font-medium text-[#141416] transition-colors duration-150 hover:bg-cx-accent-hover disabled:cursor-not-allowed disabled:bg-cx-hover disabled:text-cx-text-muted disabled:opacity-65 max-md:min-h-[44px]"
+                >
+                  <Send className="h-4 w-4" />
+                  {!compact && 'Gönder'}
+                </button>
+              )}
+            </div>
           </div>
+
           {!compact && (
-            <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] text-slate-500">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-cx-text-muted">
               <span>Enter gönder · Shift+Enter yeni satır · / şablon · Alt+M harita</span>
-              <span>Araç akışı canlı olarak haritaya yansır</span>
+              <span className="hidden @md:inline">Araç akışı canlı olarak haritaya yansır</span>
             </div>
           )}
         </div>
       </div>
+
+      {/* Child 3: Error banner (when empty) + Starter Task Suggestion Cards */}
+      {isEmpty && (
+        <div className={`shrink-0 ${compact ? 'px-4 pb-6' : 'mb-auto px-4 pb-8 @md:px-8'}`}>
+          <div className={`mx-auto space-y-3 ${compact ? 'max-w-none' : 'max-w-[880px]'}`}>
+            {errorBannerNode}
+            <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 @md:grid-cols-2'}`}>
+              {starterCards.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSendMessage(item.prompt)}
+                  className="group flex min-h-[82px] flex-col justify-between rounded-[13px] border border-cx-divider bg-cx-surface/85 px-4 py-3.5 text-left transition-colors duration-150 hover:border-cx-border hover:bg-cx-hover/85"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[14px] font-medium text-cx-text @sm:text-[15px]">
+                      {item.title}
+                    </span>
+                    {item.category && (
+                      <span className="shrink-0 rounded-md border border-cx-border/80 bg-cx-bg/80 px-2 py-0.5 text-[11px] font-medium text-cx-text-muted">
+                        {item.category}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 line-clamp-2 text-[13px] leading-[1.45] text-cx-text-secondary">
+                    {item.prompt}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

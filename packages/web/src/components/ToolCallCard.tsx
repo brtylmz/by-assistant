@@ -60,7 +60,7 @@ function CopyButton({ text }: { text: string }) {
         setCopied(true);
         setTimeout(() => setCopied(false), 1400);
       }}
-      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
     >
       {copied ? <Check className="h-2.5 w-2.5 text-emerald-400" /> : <Copy className="h-2.5 w-2.5" />}
       {copied ? 'Kopyalandı' : 'Kopyala'}
@@ -73,7 +73,7 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
 
   const serverStyle =
     SERVER_BADGE_STYLES[toolCall.serverId] ??
-    'bg-slate-700/40 text-slate-300 border-slate-600/40';
+    'bg-zinc-700/40 text-zinc-300 border-zinc-600/40';
   const summary = useMemo(() => summarizeToolCall(toolCall), [toolCall]);
 
   const statusIcon = (() => {
@@ -102,38 +102,38 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
 
   return (
     <div
-      className={`overflow-hidden rounded-lg border border-slate-800/90 bg-slate-900/75 text-xs transition hover:border-slate-700/90 ${STATUS_LEFT_BORDER[toolCall.status]}`}
+      className={`overflow-hidden rounded-lg border border-cx-divider bg-cx-surface text-xs transition-colors duration-150 hover:border-cx-border ${STATUS_LEFT_BORDER[toolCall.status]}`}
     >
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-slate-800/45"
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors duration-150 hover:bg-cx-hover/60"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-cx-text-muted" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-cx-text-muted" />
           )}
           <span
             className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${serverStyle}`}
           >
             {toolCall.serverId}
           </span>
-          <code className="shrink-0 font-mono text-[11px] font-medium text-slate-200">
+          <code className="shrink-0 font-mono text-[11px] font-medium text-cx-text">
             {toolCall.toolName}
           </code>
           <span
             className={`hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline ${
               toolCall.risk === 'write'
                 ? 'bg-amber-500/10 text-amber-300'
-                : 'bg-slate-800 text-slate-400'
+                : 'bg-cx-bg text-cx-text-muted'
             }`}
           >
             {toolCall.risk === 'write' ? 'WRITE' : 'READ'}
           </span>
           {summary && (
-            <span className="hidden truncate text-[11px] text-slate-400 md:inline">
+            <span className="hidden truncate text-[11px] text-cx-text-secondary md:inline">
               · {summary}
             </span>
           )}
@@ -141,7 +141,7 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
 
         <div className="flex shrink-0 items-center gap-2">
           {typeof toolCall.durationMs === 'number' && (
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-[11px] text-cx-text-muted">
               {toolCall.durationMs < 1000
                 ? `${toolCall.durationMs}ms`
                 : `${(toolCall.durationMs / 1000).toFixed(1)}s`}
@@ -152,24 +152,24 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
       </button>
 
       {expanded && (
-        <div className="space-y-2.5 border-t border-slate-800/80 bg-slate-950/65 p-3">
+        <div className="space-y-2.5 border-t border-cx-divider bg-cx-bg/85 p-3">
           <div>
-            <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-cx-text-muted">
               <span>Parametreler</span>
               <CopyButton text={formattedArgs} />
             </div>
-            <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800/70 bg-slate-900 p-2 font-mono text-[11px] text-slate-300">
+            <pre className="max-h-48 overflow-auto rounded-lg border border-cx-divider bg-cx-surface/80 p-2.5 font-mono text-[11px] text-cx-text">
               {formattedArgs}
             </pre>
           </div>
 
           {toolCall.result && (
             <div>
-              <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-emerald-500/80">
+              <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-emerald-400/80">
                 <span>Çıktı</span>
                 <CopyButton text={formattedResult} />
               </div>
-              <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-800/70 bg-slate-900 p-2 font-mono text-[11px] text-slate-300">
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-cx-divider bg-cx-surface/80 p-2.5 font-mono text-[11px] text-cx-text">
                 {formattedResult}
               </pre>
             </div>
@@ -181,7 +181,7 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
                 <span>Hata / Reddetme</span>
                 <CopyButton text={toolCall.error} />
               </div>
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-rose-950/30 p-2 font-mono text-[11px] text-rose-300">
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-rose-950/30 p-2.5 font-mono text-[11px] text-rose-300">
                 {toolCall.error}
               </pre>
             </div>

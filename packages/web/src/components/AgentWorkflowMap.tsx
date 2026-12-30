@@ -120,8 +120,8 @@ function getNodeIconMeta(id: string) {
   return (
     NODE_ICON_META[id] ?? {
       icon: FileCode2,
-      accentText: 'text-slate-300',
-      accentBg: 'bg-slate-700/40',
+      accentText: 'text-zinc-300',
+      accentBg: 'bg-zinc-700/40',
     }
   );
 }
@@ -192,8 +192,8 @@ function phaseMeta(phase: LlmPhase): {
     default:
       return {
         label: 'Hazır · Beklemede',
-        pillClass: 'border-slate-700/80 bg-slate-900/80 text-slate-300',
-        dotClass: 'bg-slate-400',
+        pillClass: 'border-zinc-700/80 bg-zinc-900/80 text-zinc-300',
+        dotClass: 'bg-zinc-400',
         auraColor: 'rgba(14, 165, 233, 0.12)',
         ringColor: 'border-cyan-500/40 shadow-[0_0_45px_rgba(14,165,233,0.16)]',
       };
@@ -204,7 +204,7 @@ function cardToneClasses(status: MapNodeStatus, isSelected: boolean, isHovered: 
   const focusRing = isSelected
     ? 'ring-2 ring-cyan-400/70'
     : isHovered
-      ? 'ring-1 ring-slate-500/70'
+      ? 'ring-1 ring-zinc-500/70'
       : '';
 
   switch (status) {
@@ -213,15 +213,15 @@ function cardToneClasses(status: MapNodeStatus, isSelected: boolean, isHovered: 
     case 'pending_approval':
       return `border-amber-400/75 bg-amber-950/50 shadow-[0_0_24px_rgba(245,158,11,0.24)] ${focusRing}`;
     case 'completed':
-      return `border-emerald-500/50 bg-slate-900/92 shadow-[0_0_18px_rgba(16,185,129,0.14)] ${focusRing}`;
+      return `border-emerald-500/50 bg-zinc-900/92 shadow-[0_0_18px_rgba(16,185,129,0.14)] ${focusRing}`;
     case 'error':
       return `border-rose-500/65 bg-rose-950/45 shadow-[0_0_20px_rgba(244,63,94,0.2)] ${focusRing}`;
     case 'rejected':
-      return `border-amber-500/40 bg-slate-900/85 ${focusRing}`;
+      return `border-amber-500/40 bg-zinc-900/85 ${focusRing}`;
     case 'disabled':
-      return `border-slate-800/70 bg-slate-950/55 opacity-60 ${focusRing}`;
+      return `border-zinc-800/70 bg-zinc-950/55 opacity-60 ${focusRing}`;
     default:
-      return `border-slate-800/90 bg-slate-900/82 hover:border-slate-700 ${focusRing}`;
+      return `border-zinc-800/90 bg-zinc-900/82 hover:border-zinc-700 ${focusRing}`;
   }
 }
 
@@ -238,9 +238,9 @@ function portColor(status: MapNodeStatus): string {
     case 'rejected':
       return 'bg-amber-400/80';
     case 'disabled':
-      return 'bg-slate-700';
+      return 'bg-zinc-700';
     default:
-      return 'bg-slate-500';
+      return 'bg-zinc-500';
   }
 }
 
@@ -271,7 +271,7 @@ function CopyMiniButton({ text, label }: { text: string; label?: string }) {
         setCopied(true);
         setTimeout(() => setCopied(false), 1400);
       }}
-      className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
+      className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
     >
       {copied ? <Check className="h-2.5 w-2.5 text-emerald-400" /> : <Copy className="h-2.5 w-2.5" />}
       {label ? (copied ? 'Kopyalandı' : label) : copied ? 'Tamam' : 'Kopyala'}
@@ -546,7 +546,7 @@ export function AgentWorkflowMap({
     null;
 
   return (
-    <div className="map-dot-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden text-slate-100 select-none">
+    <div className="map-dot-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden text-zinc-100 select-none">
       {/* Ambient radial glow reflecting live LLM phase */}
       <div
         className="pointer-events-none absolute inset-0 transition-all duration-700"
@@ -558,10 +558,10 @@ export function AgentWorkflowMap({
       {/* Top Floating HUD */}
       <div
         data-map-interactive="true"
-        className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/70 bg-slate-950/75 px-4 py-2.5 backdrop-blur-md"
+        className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/70 bg-zinc-950/75 px-4 py-2.5 backdrop-blur-md"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1">
+          <div className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2 py-1">
             <MessageSquare className="h-3.5 w-3.5 text-cyan-400" />
             <select
               value={activeConversationId ?? ''}
@@ -573,10 +573,10 @@ export function AgentWorkflowMap({
                 }
               }}
               aria-label="Sohbet seç"
-              className="max-w-[200px] truncate bg-transparent text-xs font-medium text-slate-100 outline-none"
+              className="max-w-[200px] truncate bg-transparent text-xs font-medium text-zinc-100 outline-none"
             >
               {conversations.length === 0 ? (
-                <option value="" className="bg-slate-900 text-slate-300">
+                <option value="" className="bg-zinc-900 text-zinc-300">
                   Yeni Sohbet
                 </option>
               ) : (
@@ -585,7 +585,7 @@ export function AgentWorkflowMap({
                   const isAppr = approvalPendingConversationIds.has(c.id);
                   const prefix = isAppr ? '⚠ ' : isRun ? '● ' : '';
                   return (
-                    <option key={c.id} value={c.id} className="bg-slate-900 text-slate-100">
+                    <option key={c.id} value={c.id} className="bg-zinc-900 text-zinc-100">
                       {prefix}
                       {c.title}
                     </option>
@@ -595,7 +595,7 @@ export function AgentWorkflowMap({
             </select>
           </div>
 
-          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 text-xs">
+          <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => {
@@ -605,7 +605,7 @@ export function AgentWorkflowMap({
               className={`rounded-md px-2.5 py-1 font-medium transition ${
                 scope === 'turn'
                   ? 'bg-cyan-600/90 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               Son Tur
@@ -619,7 +619,7 @@ export function AgentWorkflowMap({
               className={`rounded-md px-2.5 py-1 font-medium transition ${
                 scope === 'conversation'
                   ? 'bg-cyan-600/90 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               Tüm Sohbet
@@ -686,23 +686,23 @@ export function AgentWorkflowMap({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/90">
+          <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900/90">
             <button
               type="button"
               title="Uzaklaştır"
               onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.12).toFixed(2))))}
-              className="p-1.5 text-slate-400 transition hover:text-white"
+              className="p-1.5 text-zinc-400 transition hover:text-white"
             >
               <ZoomOut className="h-3.5 w-3.5" />
             </button>
-            <span className="w-11 text-center font-mono text-[11px] text-slate-300">
+            <span className="w-11 text-center font-mono text-[11px] text-zinc-300">
               {Math.round(effectiveScale * 100)}%
             </span>
             <button
               type="button"
               title="Yakınlaştır"
               onClick={() => setZoom((z) => Math.min(2, Number((z + 0.12).toFixed(2))))}
-              className="p-1.5 text-slate-400 transition hover:text-white"
+              className="p-1.5 text-zinc-400 transition hover:text-white"
             >
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
@@ -710,7 +710,7 @@ export function AgentWorkflowMap({
               type="button"
               title="Ekrana sığdır"
               onClick={resetView}
-              className="border-l border-slate-800 p-1.5 text-slate-400 transition hover:text-white"
+              className="border-l border-zinc-800 p-1.5 text-zinc-400 transition hover:text-white"
             >
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
@@ -723,7 +723,7 @@ export function AgentWorkflowMap({
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
               inspectorOpen
                 ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
-                : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:text-white'
+                : 'border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:text-white'
             }`}
           >
             {inspectorOpen ? (
@@ -737,7 +737,7 @@ export function AgentWorkflowMap({
           <button
             type="button"
             onClick={onBackToChat}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-cyan-500/50 hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Sohbete Dön
@@ -860,10 +860,10 @@ export function AgentWorkflowMap({
                         : isTopModel
                           ? '#22d3ee'
                           : isHighlighted
-                            ? '#64748b'
+                            ? '#71717a'
                             : isDisabled
-                              ? '#1e293b'
-                              : '#334155';
+                              ? '#27272a'
+                              : '#3f3f46';
 
                 const opacity = isRunning || isPending || isError || node.isMostRecent
                   ? 1
@@ -964,7 +964,7 @@ export function AgentWorkflowMap({
                       cx={node.hubPortX}
                       cy={node.hubPortY}
                       r={isRunning ? 4.5 : 3.2}
-                      fill={isDisabled ? '#334155' : strokeBase}
+                      fill={isDisabled ? '#3f3f46' : strokeBase}
                     />
                   </g>
                 );
@@ -983,7 +983,7 @@ export function AgentWorkflowMap({
                   ? 'border-amber-400/75 bg-amber-950/92 text-amber-100 shadow-[0_0_18px_rgba(245,158,11,0.3)]'
                   : isError
                     ? 'border-rose-400/75 bg-rose-950/92 text-rose-100 shadow-[0_0_16px_rgba(244,63,94,0.28)]'
-                    : 'border-emerald-500/45 bg-slate-950/92 text-emerald-200 shadow-lg';
+                    : 'border-emerald-500/45 bg-zinc-950/92 text-emerald-200 shadow-lg';
 
               return (
                 <button
@@ -1057,11 +1057,11 @@ export function AgentWorkflowMap({
                     : 'border-cyan-500/20 animate-map-orbit-reverse'
                 }`}
               />
-              <span className="pointer-events-none absolute -inset-2 rounded-full border border-slate-700/50" />
+              <span className="pointer-events-none absolute -inset-2 rounded-full border border-zinc-700/50" />
 
               {/* Main circular core */}
               <div
-                className={`relative flex h-full w-full flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-slate-900/95 via-slate-950/96 to-slate-950 p-4 text-center backdrop-blur-md transition duration-300 group-hover:scale-[1.03] ${phase.ringColor}`}
+                className={`relative flex h-full w-full flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-zinc-900/95 via-zinc-950/96 to-zinc-950 p-4 text-center backdrop-blur-md transition duration-300 group-hover:scale-[1.03] ${phase.ringColor}`}
               >
                 <div
                   className={`mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border ${
@@ -1079,7 +1079,7 @@ export function AgentWorkflowMap({
                   )}
                 </div>
 
-                <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">
+                <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">
                   {activeProvider === 'copilot' ? 'COPILOT AGENT' : 'LLM AGENT'}
                 </span>
                 <span className="mt-0.5 max-w-[146px] truncate text-xs font-semibold text-white">
@@ -1135,7 +1135,7 @@ export function AgentWorkflowMap({
                 >
                   {/* Hub-facing connection port */}
                   <span
-                    className={`pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-slate-950 transition ${portPosClass} ${portColor(node.status)}`}
+                    className={`pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-zinc-950 transition ${portPosClass} ${portColor(node.status)}`}
                   />
 
                   <div
@@ -1164,7 +1164,7 @@ export function AgentWorkflowMap({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-semibold text-slate-100">
+                      <span className="truncate text-xs font-semibold text-zinc-100">
                         {node.label}
                       </span>
                       <div className="flex shrink-0 items-center gap-1">
@@ -1184,7 +1184,7 @@ export function AgentWorkflowMap({
                         <StatusTinyIcon status={node.status} />
                       </div>
                     </div>
-                    <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                    <div className="mt-0.5 truncate text-[10px] text-zinc-400">
                       {node.summary && node.calls.length > 0 ? (
                         <span
                           className={
@@ -1192,7 +1192,7 @@ export function AgentWorkflowMap({
                               ? 'text-emerald-300'
                               : node.status === 'error'
                                 ? 'text-rose-300'
-                                : 'text-slate-300'
+                                : 'text-zinc-300'
                           }
                         >
                           {node.summary}
@@ -1211,7 +1211,7 @@ export function AgentWorkflowMap({
           {displayedCalls.length === 0 && !isBusy && (
             <div
               data-map-interactive="true"
-              className="pointer-events-auto absolute bottom-4 left-1/2 z-20 flex max-w-[95%] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-slate-700/80 bg-slate-950/90 px-4 py-2 text-xs text-slate-300 shadow-2xl backdrop-blur-md"
+              className="pointer-events-auto absolute bottom-4 left-1/2 z-20 flex max-w-[95%] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-zinc-700/80 bg-zinc-950/90 px-4 py-2 text-xs text-zinc-300 shadow-2xl backdrop-blur-md"
             >
               <Info className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
               <span>Bu sohbette henüz araç çağrısı yok.</span>
@@ -1246,9 +1246,9 @@ export function AgentWorkflowMap({
           <aside
             data-map-interactive="true"
             data-map-scroll="true"
-            className="flex w-80 shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95 backdrop-blur-xl sm:w-96"
+            className="flex w-80 shrink-0 flex-col border-l border-zinc-800/90 bg-zinc-950/95 backdrop-blur-xl sm:w-96"
           >
-            <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3">
+            <div className="flex items-center justify-between border-b border-zinc-800/80 px-4 py-3">
               <div className="flex min-w-0 items-center gap-2">
                 {selectedNode ? (
                   (() => {
@@ -1268,10 +1268,10 @@ export function AgentWorkflowMap({
                   </div>
                 )}
                 <div className="min-w-0">
-                  <h3 className="truncate text-sm font-semibold text-slate-100">
+                  <h3 className="truncate text-sm font-semibold text-zinc-100">
                     {selectedNode ? selectedNode.label : 'LLM Çekirdek Özeti'}
                   </h3>
-                  <p className="truncate text-[11px] text-slate-400">
+                  <p className="truncate text-[11px] text-zinc-400">
                     {selectedNode ? selectedNode.subtitle : activeModel}
                   </p>
                 </div>
@@ -1279,7 +1279,7 @@ export function AgentWorkflowMap({
               <button
                 type="button"
                 onClick={() => setInspectorOpen(false)}
-                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                className="rounded-lg p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1300,16 +1300,16 @@ export function AgentWorkflowMap({
                     </button>
                   )}
                   {selectedNode.id === 'guard' && (
-                    <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2.5">
-                      <span className="text-slate-300">Yazma Onay Modu</span>
-                      <div className="inline-flex rounded-md border border-slate-700 bg-slate-950 p-0.5">
+                    <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2.5">
+                      <span className="text-zinc-300">Yazma Onay Modu</span>
+                      <div className="inline-flex rounded-md border border-zinc-700 bg-zinc-950 p-0.5">
                         <button
                           type="button"
                           onClick={() => onChangeApprovalMode('ask')}
                           className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
                             approvalMode === 'ask'
                               ? 'bg-cyan-600 text-white'
-                              : 'text-slate-400 hover:text-white'
+                              : 'text-zinc-400 hover:text-white'
                           }`}
                         >
                           <ShieldCheck className="h-3 w-3" />
@@ -1321,7 +1321,7 @@ export function AgentWorkflowMap({
                           className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
                             approvalMode === 'auto'
                               ? 'bg-amber-600 text-white'
-                              : 'text-slate-400 hover:text-white'
+                              : 'text-zinc-400 hover:text-white'
                           }`}
                         >
                           <Zap className="h-3 w-3" />
@@ -1334,18 +1334,18 @@ export function AgentWorkflowMap({
                   {/* Call history */}
                   <div>
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                         İşlem Geçmişi ({selectedNode.calls.length})
                       </span>
                       {selectedNode.totalDurationMs > 0 && (
-                        <span className="font-mono text-[11px] text-slate-400">
+                        <span className="font-mono text-[11px] text-zinc-400">
                           Toplam {formatDuration(selectedNode.totalDurationMs)}
                         </span>
                       )}
                     </div>
 
                     {selectedNode.calls.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-slate-800 px-3 py-5 text-center text-slate-500">
+                      <div className="rounded-xl border border-dashed border-zinc-800 px-3 py-5 text-center text-zinc-500">
                         Bu kapsamda henüz bu araç kullanılmadı.
                       </div>
                     ) : (
@@ -1357,12 +1357,12 @@ export function AgentWorkflowMap({
                               key={tc.id}
                               className={`space-y-2 rounded-xl border p-3 ${
                                 isFocused
-                                  ? 'border-cyan-500/60 bg-slate-900'
+                                  ? 'border-cyan-500/60 bg-zinc-900'
                                   : tc.status === 'running'
                                     ? 'border-emerald-500/50 bg-emerald-950/25'
                                     : tc.status === 'error'
                                       ? 'border-rose-500/40 bg-rose-950/20'
-                                      : 'border-slate-800 bg-slate-900/70'
+                                      : 'border-zinc-800 bg-zinc-900/70'
                               }`}
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -1375,19 +1375,19 @@ export function AgentWorkflowMap({
                                       className={`rounded px-1 py-0.5 text-[9px] font-semibold uppercase ${
                                         tc.risk === 'write'
                                           ? 'bg-amber-500/15 text-amber-300'
-                                          : 'bg-slate-800 text-slate-400'
+                                          : 'bg-zinc-800 text-zinc-400'
                                       }`}
                                     >
                                       {tc.risk}
                                     </span>
                                   </div>
-                                  <div className="mt-0.5 text-[11px] text-slate-300">
+                                  <div className="mt-0.5 text-[11px] text-zinc-300">
                                     {summarizeToolCall(tc)}
                                   </div>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   {tc.durationMs !== undefined && (
-                                    <span className="font-mono text-[10px] text-slate-400">
+                                    <span className="font-mono text-[10px] text-zinc-400">
                                       {formatDuration(tc.durationMs)}
                                     </span>
                                   )}
@@ -1396,11 +1396,11 @@ export function AgentWorkflowMap({
                               </div>
 
                               <div>
-                                <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-500">
+                                <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500">
                                   <span>Parametreler</span>
                                   <CopyMiniButton text={JSON.stringify(tc.args, null, 2)} />
                                 </div>
-                                <pre className="max-h-36 overflow-auto rounded-lg bg-slate-950 p-2 font-mono text-[11px] text-slate-300">
+                                <pre className="max-h-36 overflow-auto rounded-lg bg-zinc-950 p-2 font-mono text-[11px] text-zinc-300">
                                   {JSON.stringify(tc.args, null, 2)}
                                 </pre>
                               </div>
@@ -1411,7 +1411,7 @@ export function AgentWorkflowMap({
                                     <span>Çıktı</span>
                                     <CopyMiniButton text={formatJsonPretty(tc.result)} />
                                   </div>
-                                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-950 p-2 font-mono text-[11px] text-slate-200">
+                                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-950 p-2 font-mono text-[11px] text-zinc-200">
                                     {formatJsonPretty(tc.result)}
                                   </pre>
                                 </div>
@@ -1441,7 +1441,7 @@ export function AgentWorkflowMap({
                     return (
                       <div>
                         <div className="mb-2 flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                             <Wrench className="h-3 w-3 text-cyan-400" />
                             Tanımlı Araçlar (
                             {enabledCount < totalCount
@@ -1476,16 +1476,16 @@ export function AgentWorkflowMap({
                                 key={t.fullName}
                                 className={`rounded-lg border p-2 transition ${
                                   t.enabled
-                                    ? 'border-slate-800/80 bg-slate-900/60'
-                                    : 'border-slate-800/40 bg-slate-950/50 opacity-60'
+                                    ? 'border-zinc-800/80 bg-zinc-900/60'
+                                    : 'border-zinc-800/40 bg-zinc-950/50 opacity-60'
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <code
                                     className={`truncate font-mono text-[11px] font-medium ${
                                       t.enabled
-                                        ? 'text-slate-200'
-                                        : 'text-slate-400 line-through'
+                                        ? 'text-zinc-200'
+                                        : 'text-zinc-400 line-through'
                                     }`}
                                   >
                                     {t.name}
@@ -1495,7 +1495,7 @@ export function AgentWorkflowMap({
                                       className={`rounded px-1 py-0.5 text-[9px] font-medium uppercase ${
                                         t.risk === 'write'
                                           ? 'bg-amber-500/15 text-amber-300'
-                                          : 'bg-slate-800 text-slate-400'
+                                          : 'bg-zinc-800 text-zinc-400'
                                       }`}
                                     >
                                       {t.risk}
@@ -1519,7 +1519,7 @@ export function AgentWorkflowMap({
                                         className={`relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border transition ${
                                           t.enabled
                                             ? 'border-emerald-500/50 bg-emerald-600'
-                                            : 'border-slate-700 bg-slate-800'
+                                            : 'border-zinc-700 bg-zinc-800'
                                         } disabled:cursor-wait disabled:opacity-50`}
                                       >
                                         {isToolBusy ? (
@@ -1535,7 +1535,7 @@ export function AgentWorkflowMap({
                                     )}
                                   </div>
                                 </div>
-                                <p className="mt-0.5 text-[11px] leading-snug text-slate-400">
+                                <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
                                   {t.description}
                                 </p>
                               </li>
@@ -1550,23 +1550,23 @@ export function AgentWorkflowMap({
                 /* Center LLM Hub overview */
                 <div className="space-y-4">
                   <div className="grid grid-cols-3 gap-2">
-                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 text-center">
                       <div className="font-mono text-base font-bold text-emerald-300">
                         {snapshot.activeRunningCount}
                       </div>
-                      <div className="text-[10px] text-slate-400">Aktif</div>
+                      <div className="text-[10px] text-zinc-400">Aktif</div>
                     </div>
-                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
-                      <div className="font-mono text-base font-bold text-slate-100">
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 text-center">
+                      <div className="font-mono text-base font-bold text-zinc-100">
                         {snapshot.completedCount}
                       </div>
-                      <div className="text-[10px] text-slate-400">Tamam</div>
+                      <div className="text-[10px] text-zinc-400">Tamam</div>
                     </div>
-                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-2.5 text-center">
                       <div className="font-mono text-base font-bold text-rose-300">
                         {snapshot.errorCount}
                       </div>
-                      <div className="text-[10px] text-slate-400">Hata</div>
+                      <div className="text-[10px] text-zinc-400">Hata</div>
                     </div>
                   </div>
 
@@ -1575,25 +1575,25 @@ export function AgentWorkflowMap({
                       <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
                         Canlı Yanıt Akışı
                       </div>
-                      <div className="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl border border-cyan-500/30 bg-slate-900/80 p-3 text-xs leading-relaxed text-slate-200">
+                      <div className="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl border border-cyan-500/30 bg-zinc-900/80 p-3 text-xs leading-relaxed text-zinc-200">
                         {streamingMessage.content}
                       </div>
                     </div>
                   )}
 
                   {latestCompletedCall && (
-                    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                         Son İşlem
                       </div>
                       <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
                         <span className="uppercase">{latestCompletedCall.serverId}</span>
-                        <span className="text-slate-500">·</span>
-                        <code className="font-mono text-slate-200">
+                        <span className="text-zinc-500">·</span>
+                        <code className="font-mono text-zinc-200">
                           {latestCompletedCall.toolName}
                         </code>
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-300">
+                      <div className="mt-0.5 text-xs text-zinc-300">
                         {summarizeToolCall(latestCompletedCall)}
                       </div>
                     </div>
@@ -1603,18 +1603,18 @@ export function AgentWorkflowMap({
                     <button
                       type="button"
                       onClick={onOpenMcpModal}
-                      className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-slate-200 transition hover:border-slate-700 hover:bg-slate-800"
+                      className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
                     >
                       <span>MCP Sunucu Bağlantıları</span>
-                      <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                      <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
                     </button>
                     <button
                       type="button"
                       onClick={onOpenNotesModal}
-                      className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-slate-200 transition hover:border-slate-700 hover:bg-slate-800"
+                      className="flex w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
                     >
                       <span>Kalıcı Hafıza &amp; Notlar ({activeNotesCount})</span>
-                      <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                      <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
                     </button>
                   </div>
                 </div>
@@ -1627,11 +1627,11 @@ export function AgentWorkflowMap({
       {/* Bottom Docked Timeline + Quick Prompt Bar */}
       <div
         data-map-interactive="true"
-        className="relative z-20 border-t border-slate-800/80 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md"
+        className="relative z-20 border-t border-zinc-800/80 bg-zinc-950/90 px-4 py-2.5 backdrop-blur-md"
       >
         {snapshot.orderedCalls.length > 0 && (
           <div className="mb-2 flex items-center gap-1.5 overflow-x-auto pb-1">
-            <span className="shrink-0 pr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <span className="shrink-0 pr-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
               Akış:
             </span>
             {snapshot.orderedCalls.map((call, idx) => {
@@ -1656,26 +1656,26 @@ export function AgentWorkflowMap({
                             ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
                             : call.status === 'error'
                               ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-emerald-500/40 hover:text-white'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-emerald-500/40 hover:text-white'
                     }`}
                   >
-                    <span className="font-mono text-[10px] text-slate-500">#{idx + 1}</span>
+                    <span className="font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
                     <span className="font-semibold uppercase text-emerald-300">
                       {call.serverId}
                     </span>
-                    <span className="text-slate-600">·</span>
+                    <span className="text-zinc-600">·</span>
                     <code className="max-w-[140px] truncate font-mono text-[10px]">
                       {call.toolName}
                     </code>
                     {typeof call.durationMs === 'number' && call.status !== 'running' && (
-                      <span className="font-mono text-[10px] text-slate-500">
+                      <span className="font-mono text-[10px] text-zinc-500">
                         {formatDuration(call.durationMs)}
                       </span>
                     )}
                     <StatusTinyIcon status={call.status} />
                   </button>
                   {idx < snapshot.orderedCalls.length - 1 && (
-                    <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" />
+                    <ChevronRight className="h-3 w-3 shrink-0 text-zinc-600" />
                   )}
                 </div>
               );
@@ -1684,7 +1684,7 @@ export function AgentWorkflowMap({
         )}
 
         <div className="mx-auto flex max-w-4xl items-center gap-2">
-          <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-1.5 focus-within:border-emerald-500/60">
+          <div className="flex flex-1 items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-1.5 focus-within:border-emerald-500/60">
             {runningConversationIds.has(activeConversationId ?? '') ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
             ) : pendingApproval ? (
@@ -1703,7 +1703,7 @@ export function AgentWorkflowMap({
                 }
               }}
               placeholder="Harita üzerinden hızlı görev gönderin (Enter) ve yeşil araç akışını canlı izleyin..."
-              className="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none"
+              className="flex-1 bg-transparent text-xs text-zinc-100 placeholder-zinc-500 outline-none"
             />
           </div>
           {isBusy ? (
