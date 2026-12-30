@@ -722,6 +722,50 @@ export class DataStore {
     return true;
   }
 
+  async truncateMessagesFrom(
+    conversationId: string,
+    target: { messageId?: string; messageIndex?: number },
+  ): Promise<{ conversation: Conversation; truncated: boolean } | null> {
+    const conv = this.conversationMap.get(conversationId);
+    if (!conv) {
+      return null;
+    }
+
+    let idx = -1;
+    if (target.messageId) {
+      idx = conv.messages.findIndex((m) => m.id === target.messageId && m.role === 'user');
+    }
+    if (
+      idx === -1 &&
+      typeof target.messageIndex === 'number' &&
+      Number.isInteger(target.messageIndex) &&
+      target.messageIndex >= 0 &&
+      target.messageIndex < conv.messages.length &&
+      conv.messages[target.messageIndex]?.role === 'user'
+    ) {
+      idx = target.messageIndex;
+    }
+
+    if (idx === -1) {
+      return { conversation: conv, truncated: false };
+    }
+
+    conv.messages = conv.messages.slice(0, idx);
+    if (idx === 0) {
+      conv.title = 'Yeni Sohbet';
+    }
+    conv.updatedAt = new Date().toISOString();
+    await Promise.all([
+      this.atomicWrite(this.conversationFilePath(conv.id), conv, false),
+      this.atomicWrite(
+        this.conversationsIndexPath,
+        { conversations: this.buildSortedSummaries() },
+        false,
+      ),
+    ]);
+    return { conversation: conv, truncated: true };
+  }
+
   async appendMessage(
     conversationId: string,
     message: ChatMessage,

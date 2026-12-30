@@ -11,7 +11,7 @@ import {
   User,
   Wrench,
 } from 'lucide-react';
-import { isValidElement, memo, useState, type ReactNode } from 'react';
+import { isValidElement, memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { summarizeToolCall } from '../workflowMap.js';
@@ -21,11 +21,13 @@ import { ToolCallCard } from './ToolCallCard.js';
 
 interface MessageBubbleProps {
   message: ChatMessage;
+  messageIndex?: number;
   isStreaming?: boolean;
   pendingApproval?: {
     approvalId: string;
     toolCall: ToolCallTrace;
   } | null;
+  canEdit?: boolean;
   canRegenerate?: boolean;
   regeneratePrompt?: string;
   onApprovalDecision?: (
@@ -36,7 +38,7 @@ interface MessageBubbleProps {
   ) => Promise<void>;
   onSelectAskOption?: (answer: string) => void;
   onOpenMap?: () => void;
-  onReusePrompt?: (text: string) => void;
+  onEditMessage?: (messageId: string, messageIndex: number, newText: string) => void;
   onRegenerate?: (prompt: string) => void;
 }
 
@@ -107,21 +109,43 @@ const MARKDOWN_COMPONENTS: Components = {
 
 export const MessageBubble = memo(function MessageBubble({
   message,
+  messageIndex,
   isStreaming,
   pendingApproval,
+  canEdit = false,
   canRegenerate = false,
   regeneratePrompt,
   onApprovalDecision,
   onSelectAskOption,
   onOpenMap,
-  onReusePrompt,
+  onEditMessage,
   onRegenerate,
 }: MessageBubbleProps) {
   const isUser = message.role === 'user';
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(message.content);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toolCalls = message.toolCalls ?? [];
   const defaultToolsOpen = Boolean(isStreaming) || toolCalls.length <= 3;
   const [toolsExpanded, setToolsExpanded] = useState<boolean>(defaultToolsOpen);
+
+  useLayoutEffect(() => {
+    if (!isEditing) return;
+    const el = editTextareaRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [isEditing]);
+
+  useLayoutEffect(() => {
+    if (!isEditing) return;
+    const el = editTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(240, Math.max(44, el.scrollHeight))}px`;
+  }, [isEditing, editDraft]);
 
   const timeLabel = formatMessageTime(message.createdAt);
 
@@ -131,7 +155,73 @@ export const MessageBubble = memo(function MessageBubble({
     setTimeout(() => setCopiedMsg(false), 1500);
   };
 
+  const handleStartEdit = () => {
+    setEditDraft(message.content);
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditDraft(message.content);
+  };
+
+  const handleSubmitEdit = () => {
+    const trimmed = editDraft.trim();
+    if (!trimmed || !canEdit || typeof messageIndex !== 'number' || !onEditMessage) return;
+    setIsEditing(false);
+    onEditMessage(message.id, messageIndex, trimmed);
+  };
+
   if (isUser) {
+    if (isEditing) {
+      return (
+        <div className="flex justify-end gap-3">
+          <div className="max-w-[88%] flex-1 rounded-[16px] border border-cx-accent/55 bg-cx-composer p-3.5 @md:max-w-[78%]">
+            <textarea
+              ref={editTextareaRef}
+              rows={2}
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSubmitEdit();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  handleCancelEdit();
+                }
+              }}
+              aria-label="Mesajı düzenle"
+              className="max-h-[240px] w-full resize-none overflow-y-auto bg-transparent text-[15px] leading-[1.6] text-cx-text outline-none placeholder-cx-text-muted"
+            />
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-cx-divider pt-2.5">
+              <span className="text-[11px] text-cx-text-muted">Enter gönder · Esc iptal</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="rounded-lg border border-cx-border bg-cx-surface px-3 py-1.5 text-[12px] font-medium text-cx-text-secondary transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
+                >
+                  İptal
+                </button>
+                <button
+                  type="button"
+                  disabled={!editDraft.trim() || !canEdit}
+                  onClick={handleSubmitEdit}
+                  className="rounded-lg bg-cx-accent px-3 py-1.5 text-[12px] font-medium text-[#141416] transition-colors duration-150 hover:bg-cx-accent-hover disabled:cursor-not-allowed disabled:bg-cx-hover disabled:text-cx-text-muted disabled:opacity-65"
+                >
+                  Kaydet &amp; Gönder
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cx-divider bg-cx-surface text-cx-text-secondary">
+            <User className="h-4 w-4" />
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="group flex justify-end gap-3">
         <div className="flex max-w-[85%] flex-col items-end gap-1.5 @md:max-w-[75%]">
@@ -140,11 +230,11 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
           <div className="flex items-center gap-1.5 px-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
             {timeLabel && <span className="text-[11px] text-cx-text-muted">{timeLabel}</span>}
-            {onReusePrompt && (
+            {canEdit && typeof messageIndex === 'number' && onEditMessage && (
               <button
                 type="button"
-                title="Düzenle / Tekrar kullan"
-                onClick={() => onReusePrompt(message.content)}
+                title="Mesajı yerinde düzenle ve tekrar gönder"
+                onClick={handleStartEdit}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-cx-text-muted transition-colors duration-150 hover:bg-cx-hover hover:text-cx-text"
               >
                 <PencilLine className="h-3 w-3" />

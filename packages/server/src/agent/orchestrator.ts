@@ -308,6 +308,8 @@ export class AgentOrchestrator {
     conversationId: string;
     userMessage: string;
     model?: string;
+    editFromMessageId?: string;
+    editFromIndex?: number;
     emit: (event: ChatStreamEvent) => void;
   }): Promise<void> {
     const runId = crypto.randomUUID();
@@ -321,6 +323,13 @@ export class AgentOrchestrator {
     let askUserPrompt: AskUserPrompt | undefined;
 
     try {
+      if (params.editFromMessageId || params.editFromIndex !== undefined) {
+        await this.dataStore.truncateMessagesFrom(params.conversationId, {
+          messageId: params.editFromMessageId,
+          messageIndex: params.editFromIndex,
+        });
+      }
+
       const userMsg: ChatMessage = {
         id: crypto.randomUUID(),
         role: 'user',

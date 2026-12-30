@@ -1934,3 +1934,74 @@ test('buildIsolatedMcpEnv and getCopilotServerDefinitions isolate credentials pe
     else process.env.JIRA_PASSWORD = prevJiraPass;
   }
 });
+
+test('DataStore.truncateMessagesFrom truncates by id, falls back to user index, and resets title at index 0', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-truncate-'));
+  try {
+    const store = new DataStore(tmpDir, 'gpt-4o');
+    await store.init();
+    const conv = await store.createConversation();
+    const now = new Date().toISOString();
+
+    await store.appendMessage(
+      conv.id,
+      { id: 'u1', role: 'user', content: 'Birinci soru', createdAt: now },
+      'Birinci soru',
+    );
+    await store.appendMessage(conv.id, {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Birinci cevap',
+      createdAt: now,
+    });
+    await store.appendMessage(conv.id, {
+      id: 'u2',
+      role: 'user',
+      content: 'İkinci soru',
+      createdAt: now,
+    });
+    await store.appendMessage(conv.id, {
+      id: 'a2',
+      role: 'assistant',
+      content: 'İkinci cevap',
+      createdAt: now,
+    });
+
+    // Refuses to truncate at an assistant message index
+    const assistantRes = await store.truncateMessagesFrom(conv.id, {
+      messageId: 'a1',
+      messageIndex: 1,
+    });
+    assert.equal(assistantRes?.truncated, false);
+    assert.equal(store.getConversation(conv.id)?.messages.length, 4);
+
+    // Falls back to user messageIndex when optimistic local-... ID does not match stored UUID
+    const fallbackRes = await store.truncateMessagesFrom(conv.id, {
+      messageId: 'local-12345',
+      messageIndex: 2,
+    });
+    assert.equal(fallbackRes?.truncated, true);
+    assert.deepEqual(
+      store.getConversation(conv.id)?.messages.map((m) => m.id),
+      ['u1', 'a1'],
+    );
+    assert.equal(store.getConversation(conv.id)?.title, 'Birinci soru');
+
+    // Truncates by exact messageId at index 0 and resets title
+    const rootRes = await store.truncateMessagesFrom(conv.id, {
+      messageId: 'u1',
+      messageIndex: 0,
+    });
+    assert.equal(rootRes?.truncated, true);
+    assert.equal(store.getConversation(conv.id)?.messages.length, 0);
+    assert.equal(store.getConversation(conv.id)?.title, 'Yeni Sohbet');
+
+    // Reloading confirms persistence
+    const reloaded = new DataStore(tmpDir, 'gpt-4o');
+    await reloaded.init();
+    assert.equal(reloaded.getConversation(conv.id)?.messages.length, 0);
+    assert.equal(reloaded.getConversation(conv.id)?.title, 'Yeni Sohbet');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

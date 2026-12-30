@@ -37,6 +37,7 @@ interface ChatViewProps {
   onOpenMap?: () => void;
   onDismissError?: () => void;
   onSendMessage: (text: string) => void;
+  onEditMessage?: (messageId: string, messageIndex: number, newText: string) => void;
   onStopRun: () => void;
   onApprovalDecision: (
     approvalId: string,
@@ -81,6 +82,7 @@ export function ChatView({
   onOpenMap,
   onDismissError,
   onSendMessage,
+  onEditMessage,
   onStopRun,
   onApprovalDecision,
 }: ChatViewProps) {
@@ -97,8 +99,8 @@ export function ChatView({
   const isNearBottomRef = useRef(true);
   const scrollRafRef = useRef<number | null>(null);
   const pendingScrollAdjustRef = useRef<number | null>(null);
-  const latestRef = useRef({ isBusy, onSendMessage });
-  latestRef.current = { isBusy, onSendMessage };
+  const latestRef = useRef({ isBusy, onSendMessage, onEditMessage });
+  latestRef.current = { isBusy, onSendMessage, onEditMessage };
   const draftKey = conversationId ?? '__new__';
   const input = draftsByConv[draftKey] ?? '';
 
@@ -271,12 +273,14 @@ export function ChatView({
     onSendMessage(trimmed);
   };
 
-  const handleReusePrompt = useCallback(
-    (text: string) => {
-      setDraftsByConv((prev) => ({ ...prev, [draftKey]: text }));
-      window.setTimeout(() => textareaRef.current?.focus(), 0);
+  const handleEditMessage = useCallback(
+    (messageId: string, messageIndex: number, newText: string) => {
+      if (!latestRef.current.isBusy && latestRef.current.onEditMessage) {
+        isNearBottomRef.current = true;
+        latestRef.current.onEditMessage(messageId, messageIndex, newText);
+      }
     },
-    [draftKey],
+    [],
   );
 
   const handleSelectAskOption = useCallback((ans: string) => {
@@ -418,10 +422,12 @@ export function ChatView({
                 <MessageBubble
                   key={msg.id}
                   message={msg}
+                  messageIndex={absIdx}
+                  canEdit={!isBusy && Boolean(onEditMessage)}
                   canRegenerate={Boolean(!isBusy && isLastAssistant && prevUser)}
                   regeneratePrompt={prevUser?.content}
                   onRegenerate={handleRegenerate}
-                  onReusePrompt={handleReusePrompt}
+                  onEditMessage={handleEditMessage}
                   onOpenMap={onOpenMap}
                   onSelectAskOption={handleSelectAskOption}
                 />

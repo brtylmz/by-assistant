@@ -123,3 +123,34 @@ test('parallel SSE streams for two conversations remain strictly isolated withou
   assert.equal(state.errorsByConv['conv-b'], 'Bağlantı hatası');
   assert.equal(state.errorsByConv['conv-a'], undefined);
 });
+
+test('startConversationRun with truncateFromIndex replaces messages from edited user turn', () => {
+  let state = createInitialMultiChatState();
+  state = setConversationMessages(state, 'conv-edit', [
+    makeMsg('u1', 'user', 'İlk soru'),
+    makeMsg('a1', 'assistant', 'İlk cevap'),
+    makeMsg('u2', 'user', 'İkinci soru'),
+    makeMsg('a2', 'assistant', 'İkinci cevap'),
+  ]);
+  state = setConversationMessages(state, 'conv-other', [
+    makeMsg('ou1', 'user', 'Diğer sohbet'),
+  ]);
+
+  state = startConversationRun(
+    state,
+    'conv-edit',
+    makeMsg('u2-edited', 'user', 'Düzenlenmiş ikinci soru'),
+    makeMsg('draft-a2', 'assistant', ''),
+    { truncateFromIndex: 2 },
+  );
+
+  assert.deepEqual(
+    state.messagesByConv['conv-edit']?.map((m) => m.content),
+    ['İlk soru', 'İlk cevap', 'Düzenlenmiş ikinci soru'],
+  );
+  assert.ok(state.streamsByConv['conv-edit']);
+  assert.deepEqual(
+    state.messagesByConv['conv-other']?.map((m) => m.content),
+    ['Diğer sohbet'],
+  );
+});

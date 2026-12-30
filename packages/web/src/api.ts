@@ -317,7 +317,13 @@ export async function cancelChatRun(runId: string): Promise<void> {
 }
 
 export async function streamChat(
-  payload: { conversationId: string; message: string; model?: string },
+  payload: {
+    conversationId: string;
+    message: string;
+    model?: string;
+    editFromMessageId?: string;
+    editFromIndex?: number;
+  },
   onEvent: (event: ChatStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {

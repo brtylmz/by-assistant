@@ -57,12 +57,17 @@ export function startConversationRun(
   convId: string,
   userMessage: ChatMessage,
   draftAssistant: ChatMessage,
+  opts?: { truncateFromIndex?: number },
 ): MultiChatState {
   const existing = state.messagesByConv[convId] ?? [];
+  const base =
+    typeof opts?.truncateFromIndex === 'number' && opts.truncateFromIndex >= 0
+      ? existing.slice(0, opts.truncateFromIndex)
+      : existing;
   return {
     messagesByConv: {
       ...state.messagesByConv,
-      [convId]: [...existing, userMessage],
+      [convId]: [...base, userMessage],
     },
     streamsByConv: {
       ...state.streamsByConv,

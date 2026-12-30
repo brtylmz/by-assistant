@@ -13,6 +13,8 @@ const ChatRequestSchema = z.object({
   conversationId: z.string().min(1),
   message: z.string().min(1),
   model: z.string().optional(),
+  editFromMessageId: z.string().min(1).optional(),
+  editFromIndex: z.number().int().nonnegative().optional(),
 });
 
 const ApprovalSchema = z.object({
@@ -111,6 +113,8 @@ export function createChatRouter(
         conversationId: parsed.data.conversationId,
         userMessage: parsed.data.message,
         model: parsed.data.model,
+        editFromMessageId: parsed.data.editFromMessageId,
+        editFromIndex: parsed.data.editFromIndex,
         emit,
       });
     } finally {

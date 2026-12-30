@@ -358,6 +358,7 @@ export function App() {
     paneConvId: string | null,
     paneIndex: number,
     text: string,
+    editTarget?: { messageId: string; messageIndex: number },
   ) => {
     setGlobalError(null);
     let targetConvId = paneConvId;
@@ -397,7 +398,13 @@ export function App() {
     };
 
     setChatState((prev) =>
-      startConversationRun(prev, targetConvId, optimisticUser, draftAssistant),
+      startConversationRun(
+        prev,
+        targetConvId,
+        optimisticUser,
+        draftAssistant,
+        editTarget ? { truncateFromIndex: editTarget.messageIndex } : undefined,
+      ),
     );
 
     const controller = new AbortController();
@@ -440,7 +447,17 @@ export function App() {
 
     try {
       await streamChat(
-        { conversationId: targetConvId, message: text, model: settings.activeModel },
+        {
+          conversationId: targetConvId,
+          message: text,
+          model: settings.activeModel,
+          ...(editTarget
+            ? {
+                editFromMessageId: editTarget.messageId,
+                editFromIndex: editTarget.messageIndex,
+              }
+            : {}),
+        },
         (event) => {
           if (event.type === 'text_delta') {
             pendingDelta += event.delta;
@@ -1025,6 +1042,12 @@ export function App() {
                     }}
                     onSendMessage={(text) => {
                       void handleSendMessage(paneConvId, paneIdx, text);
+                    }}
+                    onEditMessage={(messageId, messageIndex, newText) => {
+                      void handleSendMessage(paneConvId, paneIdx, newText, {
+                        messageId,
+                        messageIndex,
+                      });
                     }}
                     onStopRun={() => {
                       void handleStopRun(paneConvId);
