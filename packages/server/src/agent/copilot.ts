@@ -325,10 +325,27 @@ export async function runCopilotCliTurn(params: {
   }
 
   const bufferText = params.bufferText ?? !params.allowAll;
-  const recentTranscript = params.history
-    .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'Kullanıcı' : 'Asistan'}: ${m.content}`)
-    .join('\n\n');
+  const slice = params.history.slice(-8);
+  const maxOlderMsgChars = 3_500;
+  const maxTotalTranscriptChars = 24_000;
+  const formattedLines: string[] = [];
+  let transcriptChars = 0;
+
+  for (let i = slice.length - 1; i >= 0; i -= 1) {
+    const m = slice[i];
+    const isNewest = i === slice.length - 1;
+    let body = m.content;
+    if (!isNewest && body.length > maxOlderMsgChars) {
+      body = `${body.slice(0, 2_400)}\n... [eski mesaj kısaltıldı: ${body.length} karakter] ...\n${body.slice(-800)}`;
+    }
+    const line = `${m.role === 'user' ? 'Kullanıcı' : 'Asistan'}: ${body}`;
+    if (!isNewest && transcriptChars + line.length > maxTotalTranscriptChars) {
+      continue;
+    }
+    formattedLines.push(line);
+    transcriptChars += line.length;
+  }
+  const recentTranscript = formattedLines.reverse().join('\n\n');
 
   const combinedPrompt = `<SYSTEM_INSTRUCTIONS>
 ${params.systemPrompt}

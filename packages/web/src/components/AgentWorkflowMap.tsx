@@ -344,18 +344,24 @@ export function AgentWorkflowMap({
     return () => ro.disconnect();
   }, []);
 
+  const hasStreamingMessage = Boolean(streamingMessage);
+  const streamingToolCalls = streamingMessage?.toolCalls;
+  const isStreamingText = Boolean(streamingMessage?.content);
+
   const realCalls = useMemo(
     () => extractToolCallsForScope(messages, streamingMessage, scope),
-    [messages, streamingMessage, scope],
+    // Only recompute when toolCalls change or streaming starts/stops, not on every text_delta append
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, streamingToolCalls, hasStreamingMessage, scope],
   );
 
   // Auto-stop demo preview when a real run starts or real calls appear
   useEffect(() => {
-    if (demoActive && (isBusy || streamingMessage)) {
+    if (demoActive && (isBusy || hasStreamingMessage)) {
       setDemoActive(false);
       setReplayIndex(null);
     }
-  }, [demoActive, isBusy, streamingMessage]);
+  }, [demoActive, isBusy, hasStreamingMessage]);
 
   const baseCalls = demoActive && !isBusy ? demoCalls : realCalls;
   const displayedCalls = useMemo(
@@ -391,7 +397,7 @@ export function AgentWorkflowMap({
         activeModel,
         approvalMode,
         isBusy: isBusy || (demoActive && replayIndex !== null),
-        isStreamingText: Boolean(streamingMessage?.content),
+        isStreamingText,
         hasPendingApproval: Boolean(pendingApproval),
         activeNotesCount,
         hasError: Boolean(errorBanner),
@@ -405,7 +411,7 @@ export function AgentWorkflowMap({
       isBusy,
       demoActive,
       replayIndex,
-      streamingMessage?.content,
+      isStreamingText,
       pendingApproval,
       activeNotesCount,
       errorBanner,

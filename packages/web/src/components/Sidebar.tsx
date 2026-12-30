@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 
 export const CONV_DRAG_MIME = 'application/x-by-assistant-conv';
 
@@ -51,7 +51,7 @@ function formatRelativeTime(iso: string): string {
   return `${days} gün`;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   collapsed = false,
   conversations,
   activeConversationId,
@@ -344,4 +344,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

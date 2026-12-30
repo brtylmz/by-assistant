@@ -10,7 +10,7 @@ import {
   Loader2,
   XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { summarizeToolCall } from '../workflowMap.js';
 
 interface ToolCallCardProps {
@@ -68,13 +68,13 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export function ToolCallCard({ toolCall }: ToolCallCardProps) {
+export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false);
 
   const serverStyle =
     SERVER_BADGE_STYLES[toolCall.serverId] ??
     'bg-slate-700/40 text-slate-300 border-slate-600/40';
-  const summary = summarizeToolCall(toolCall);
+  const summary = useMemo(() => summarizeToolCall(toolCall), [toolCall]);
 
   const statusIcon = (() => {
     switch (toolCall.status) {
@@ -91,8 +91,14 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
     }
   })();
 
-  const formattedArgs = JSON.stringify(toolCall.args, null, 2);
-  const formattedResult = toolCall.result ? formatResultPreview(toolCall.result) : '';
+  const formattedArgs = useMemo(
+    () => (expanded ? JSON.stringify(toolCall.args, null, 2) : ''),
+    [expanded, toolCall.args],
+  );
+  const formattedResult = useMemo(
+    () => (expanded && toolCall.result ? formatResultPreview(toolCall.result) : ''),
+    [expanded, toolCall.result],
+  );
 
   return (
     <div
@@ -184,4 +190,4 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
       )}
     </div>
   );
-}
+});

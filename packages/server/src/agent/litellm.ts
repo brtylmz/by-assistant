@@ -304,12 +304,24 @@ export async function callLiteLLMChatStream(params: {
   return streamed;
 }
 
-export async function fetchLiteLLMModels(): Promise<{
+type LiteLLMModelsResult = {
   models: string[];
   source: 'litellm' | 'fallback';
   configured: boolean;
   defaultModel: string;
-}> {
+};
+
+const LITELLM_MODELS_TTL_MS = 60_000;
+const LITELLM_MODELS_FALLBACK_TTL_MS = 10_000;
+let modelsCache: { key: string; value: LiteLLMModelsResult; expiresAt: number } | null = null;
+let inflightModelsFetch: { key: string; promise: Promise<LiteLLMModelsResult> } | null = null;
+
+export function clearLiteLLMModelsCache(): void {
+  modelsCache = null;
+  inflightModelsFetch = null;
+}
+
+export async function fetchLiteLLMModels(): Promise<LiteLLMModelsResult> {
   const cfg = getLiteLLMConfig();
   if (!cfg.isConfigured) {
     return {
@@ -320,33 +332,59 @@ export async function fetchLiteLLMModels(): Promise<{
     };
   }
 
-  try {
-    const res = await onPremFetch(`${cfg.apiBase}/models`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${cfg.apiKey}`,
-        Accept: 'application/json',
-      },
-      timeoutMs: 10_000,
-    });
-    const data = await readJsonOrThrow<{ data?: Array<{ id: string }> }>(
-      res,
-      'LiteLLM Modeller',
-    );
-    const ids = (data.data ?? []).map((m) => m.id).filter(Boolean);
-    const merged = Array.from(new Set([cfg.defaultModel, ...ids, ...cfg.configuredModels]));
-    return {
-      models: merged,
-      source: 'litellm',
-      configured: true,
-      defaultModel: cfg.defaultModel,
-    };
-  } catch {
-    return {
-      models: cfg.configuredModels,
-      source: 'fallback',
-      configured: true,
-      defaultModel: cfg.defaultModel,
-    };
+  const cacheKey = `${cfg.apiBase}\0${cfg.apiKey}\0${cfg.defaultModel}\0${cfg.configuredModels.join(',')}`;
+  if (modelsCache && modelsCache.key === cacheKey && Date.now() < modelsCache.expiresAt) {
+    return modelsCache.value;
   }
+  if (inflightModelsFetch && inflightModelsFetch.key === cacheKey) {
+    return inflightModelsFetch.promise;
+  }
+
+  const promise = (async (): Promise<LiteLLMModelsResult> => {
+    try {
+      const res = await onPremFetch(`${cfg.apiBase}/models`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          Accept: 'application/json',
+        },
+        timeoutMs: 10_000,
+      });
+      const data = await readJsonOrThrow<{ data?: Array<{ id: string }> }>(
+        res,
+        'LiteLLM Modeller',
+      );
+      const ids = (data.data ?? []).map((m) => m.id).filter(Boolean);
+      const merged = Array.from(new Set([cfg.defaultModel, ...ids, ...cfg.configuredModels]));
+      const result: LiteLLMModelsResult = {
+        models: merged,
+        source: 'litellm',
+        configured: true,
+        defaultModel: cfg.defaultModel,
+      };
+      modelsCache = { key: cacheKey, value: result, expiresAt: Date.now() + LITELLM_MODELS_TTL_MS };
+      return result;
+    } catch {
+      const result: LiteLLMModelsResult = {
+        models: cfg.configuredModels,
+        source: 'fallback',
+        configured: true,
+        defaultModel: cfg.defaultModel,
+      };
+      modelsCache = {
+        key: cacheKey,
+        value: result,
+        expiresAt: Date.now() + LITELLM_MODELS_FALLBACK_TTL_MS,
+      };
+      return result;
+    }
+  })();
+
+  inflightModelsFetch = { key: cacheKey, promise };
+  void promise.finally(() => {
+    if (inflightModelsFetch?.promise === promise) {
+      inflightModelsFetch = null;
+    }
+  });
+  return promise;
 }

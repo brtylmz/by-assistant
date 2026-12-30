@@ -13,6 +13,8 @@ import {
   Zap,
 } from 'lucide-react';
 
+import { memo } from 'react';
+
 interface HeaderBarProps {
   modelOptions: ModelOption[];
   activeModel: string;
@@ -31,7 +33,7 @@ interface HeaderBarProps {
   onChangeApprovalMode: (mode: ApprovalMode) => void;
 }
 
-export function HeaderBar({
+export const HeaderBar = memo(function HeaderBar({
   modelOptions,
   activeModel,
   litellmConfigured,
@@ -235,4 +237,4 @@ export function HeaderBar({
       </div>
     </header>
   );
-}
+});

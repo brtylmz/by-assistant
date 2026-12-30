@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import type { ChatStreamEvent } from '@by-assistant/shared';
 import { ApprovalManager } from '../src/agent/approvalManager.js';
 import {
@@ -15,7 +16,11 @@ import {
   runCopilotCliTurn,
 } from '../src/agent/copilot.js';
 import { parseLiteLLMStream } from '../src/agent/litellm.js';
-import { AgentOrchestrator } from '../src/agent/orchestrator.js';
+import {
+  AgentOrchestrator,
+  buildBoundedHistoryMessages,
+  compactToolMessagesForIteration,
+} from '../src/agent/orchestrator.js';
 import {
   buildSystemPrompt,
   detectRelevantCategories,
@@ -23,6 +28,7 @@ import {
 } from '../src/agent/promptBuilder.js';
 import { createApp } from '../src/app.js';
 import {
+  clearCopilotCliCache,
   detectCopilotCli,
   getAgentRuntimeConfig,
   parseModelSelection,
@@ -1225,5 +1231,368 @@ test('Per-tool MCP toggles persist, guard runtime execution, filter Copilot conf
     await mcpManager.closeAll();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('DataStore migrates legacy conversations.json into split per-conversation files and deletes cleanly', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-split-store-'));
+  try {
+    const legacyPayload = {
+      conversations: [
+        {
+          id: 'conv-legacy-1',
+          title: 'Eski Sohbet 1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-02T00:00:00.000Z',
+          messages: [
+            { id: 'm1', role: 'user', content: 'Merhaba', createdAt: '2026-01-02T00:00:00.000Z' },
+          ],
+        },
+        {
+          id: 'conv-legacy-2',
+          title: 'Eski Sohbet 2',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-03T00:00:00.000Z',
+          messages: [],
+        },
+      ],
+    };
+    await fs.writeFile(
+      path.join(tmpDir, 'conversations.json'),
+      JSON.stringify(legacyPayload, null, 2),
+      'utf8',
+    );
+
+    const store = new DataStore(tmpDir, 'gpt-4o');
+    await store.init();
+
+    // Backup legacy file preserved, index + split files created
+    const legacyStat = await fs.stat(path.join(tmpDir, 'conversations.json'));
+    assert.ok(legacyStat.size > 0);
+    const indexRaw = await fs.readFile(path.join(tmpDir, 'conversations-index.json'), 'utf8');
+    const indexJson = JSON.parse(indexRaw) as { conversations: Array<{ id: string }> };
+    assert.equal(indexJson.conversations.length, 2);
+    assert.equal(indexJson.conversations[0].id, 'conv-legacy-2');
+
+    // Append message writes split file and reloads cleanly
+    await store.appendMessage('conv-legacy-1', {
+      id: 'm2',
+      role: 'assistant',
+      content: 'Selam!',
+      createdAt: '2026-01-04T00:00:00.000Z',
+    });
+
+    const reloaded = new DataStore(tmpDir, 'gpt-4o');
+    await reloaded.init();
+    assert.equal(reloaded.getConversation('conv-legacy-1')?.messages.length, 2);
+    assert.equal(reloaded.listConversations()[0].id, 'conv-legacy-1');
+
+    // Deleting removes per-conversation file and updates index
+    assert.equal(await reloaded.deleteConversation('conv-legacy-2'), true);
+    await assert.rejects(
+      fs.stat(path.join(tmpDir, 'conversations', 'conv-legacy-2.json')),
+    );
+    assert.equal(reloaded.listConversations().length, 1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('selectNotesForContext ignores stop words and enforces count/char budgets while keeping pinned notes', () => {
+  const now = new Date().toISOString();
+  const notes = [
+    {
+      id: 'pinned-1',
+      title: 'Kritik Kural',
+      category: 'general' as const,
+      content: 'Her zaman production için dikkatli ol.',
+      enabled: true,
+      pinned: true,
+      updatedAt: now,
+    },
+    ...Array.from({ length: 18 }, (_, i) => ({
+      id: `note-${i}`,
+      title: `Servis Notu ${i}`,
+      category: 'general' as const,
+      content: `Bu bir genel nottur; the and for ile son yeni ${i} `.repeat(30),
+      enabled: true,
+      updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+    })),
+    {
+      id: 'match-kafka',
+      title: 'Kafka Broker Ayarları',
+      category: 'services' as const,
+      content: 'kafka-prod.internal:9092 üzerinde çalışır',
+      enabled: true,
+      tags: ['kafka'],
+      updatedAt: now,
+    },
+  ];
+
+  const stopWordOnly = selectNotesForContext(notes, 'bir için son yeni the and for');
+  assert.deepEqual(
+    stopWordOnly.fullNotes.map((n) => n.id),
+    ['pinned-1'],
+    'stop words must not pull unrelated notes into fullNotes',
+  );
+  assert.equal(stopWordOnly.indexOnlyNotes.length, 19);
+
+  const kafkaQuery = selectNotesForContext(notes, 'kafka broker bağlantı hatası');
+  assert.ok(kafkaQuery.fullNotes.some((n) => n.id === 'pinned-1'));
+  assert.ok(kafkaQuery.fullNotes.some((n) => n.id === 'match-kafka'));
+  assert.ok(kafkaQuery.fullNotes.length <= 11);
+});
+
+test('buildBoundedHistoryMessages and compactToolMessagesForIteration cap context cleanly', () => {
+  const messages = Array.from({ length: 30 }, (_, i) => ({
+    id: `m-${i}`,
+    role: (i === 29 ? 'user' : i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: i === 29 ? 'En güncel kullanıcı mesajı' : `Mesaj ${i}: ` + 'x'.repeat(6_000),
+    createdAt: new Date().toISOString(),
+  }));
+
+  const bounded = buildBoundedHistoryMessages(messages, {
+    maxMessages: 24,
+    maxTotalChars: 48_000,
+    maxOlderMessageChars: 4_000,
+  });
+  assert.ok(bounded.omittedCount > 0);
+  assert.ok(bounded.messages.length <= 24);
+  const last = bounded.messages[bounded.messages.length - 1];
+  assert.equal(last.role, 'user');
+  assert.equal(last.content, 'En güncel kullanıcı mesajı');
+  assert.ok(
+    bounded.messages.some(
+      (m) => m.role !== 'tool' && m.content.includes('eski mesaj kısaltıldı'),
+    ),
+  );
+
+  const longTool = 'L'.repeat(6_000);
+  const iterMessages = [
+    { role: 'system' as const, content: 'sys' },
+    { role: 'tool' as const, tool_call_id: 't1', content: longTool },
+    { role: 'tool' as const, tool_call_id: 't2', content: longTool },
+    { role: 'tool' as const, tool_call_id: 't3', content: 'recent-3' },
+    { role: 'tool' as const, tool_call_id: 't4', content: 'recent-4' },
+    { role: 'tool' as const, tool_call_id: 't5', content: longTool },
+    { role: 'tool' as const, tool_call_id: 't6', content: 'recent-6' },
+  ];
+  const compacted = compactToolMessagesForIteration(iterMessages, 4, 3_500);
+  const t1 = compacted.find((m) => m.role === 'tool' && m.tool_call_id === 't1');
+  const t2 = compacted.find((m) => m.role === 'tool' && m.tool_call_id === 't2');
+  const t5 = compacted.find((m) => m.role === 'tool' && m.tool_call_id === 't5');
+  assert.ok(t1 && t1.role === 'tool' && t1.content.includes('önceki adım araç çıktısı kısaltıldı'));
+  assert.ok(t2 && t2.role === 'tool' && t2.content.includes('önceki adım araç çıktısı kısaltıldı'));
+  assert.ok(t5 && t5.role === 'tool' && t5.content.length === longTool.length);
+  // Original array untouched
+  assert.equal(iterMessages[1].role === 'tool' ? iterMessages[1].content.length : 0, 6_000);
+});
+
+test('AgentOrchestrator executes contiguous read-only tool calls in parallel and preserves order', async () => {
+  let reqCount = 0;
+  let capturedToolContents: Array<{ tool_call_id: string; content: string }> = [];
+
+  const mockLiteLLM = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      let bodyStr = '';
+      for await (const chunk of req) {
+        bodyStr += chunk.toString('utf8');
+      }
+      const parsed = JSON.parse(bodyStr) as {
+        messages: Array<{ role: string; tool_call_id?: string; content?: string }>;
+      };
+      reqCount += 1;
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+
+      if (reqCount === 1) {
+        res.write(
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"jira__get_issue","arguments":"{\\"key\\":\\"A-1\\"}"}},{"index":1,"id":"c2","type":"function","function":{"name":"jira__get_issue","arguments":"{\\"key\\":\\"B-2\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
+      capturedToolContents = parsed.messages
+        .filter((m) => m.role === 'tool')
+        .map((m) => ({
+          tool_call_id: m.tool_call_id ?? '',
+          content: m.content ?? '',
+        }));
+      res.write(
+        'data: {"choices":[{"delta":{"content":"İki kart paralel okundu."},"finish_reason":"stop"}]}\n\n',
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockLiteLLM.listen(0, '127.0.0.1', resolve));
+  const llmPort = (mockLiteLLM.address() as { port: number }).port;
+
+  const prevBase = process.env.LITELLM_BASE_URL;
+  const prevKey = process.env.LITELLM_API_KEY;
+  process.env.LITELLM_BASE_URL = `http://127.0.0.1:${llmPort}`;
+  process.env.LITELLM_API_KEY = 'sk-test';
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-parallel-tools-'));
+  const store = new DataStore(tmpDir, 'test-model');
+  await store.init();
+
+  const fakeMcp = {
+    getToolVersion: () => 1,
+    getServersInfo: () => [
+      {
+        id: 'jira',
+        label: 'Jira',
+        description: '',
+        enabled: true,
+        copilotAllowed: true,
+        availableForActiveProvider: true,
+        status: 'connected' as const,
+        requiredEnvVars: [],
+        missingEnvVars: [],
+        tools: [],
+      },
+    ],
+    getAllTools: () => [
+      {
+        fullName: 'jira__get_issue',
+        serverId: 'jira',
+        serverLabel: 'Jira',
+        toolName: 'get_issue',
+        description: 'Read issue',
+        risk: 'read' as const,
+        inputSchema: { type: 'object', properties: {} },
+      },
+    ],
+    getTool: (name: string) =>
+      name === 'jira__get_issue'
+        ? {
+            fullName: 'jira__get_issue',
+            serverId: 'jira',
+            serverLabel: 'Jira',
+            toolName: 'get_issue',
+            description: 'Read issue',
+            risk: 'read' as const,
+            inputSchema: { type: 'object', properties: {} },
+          }
+        : undefined,
+    isToolDisabled: () => false,
+    callTool: async (_fullName: string, args: Record<string, unknown>) => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return { text: `issue:${String(args.key)}`, isError: false };
+    },
+  } as unknown as McpManager;
+
+  const orchestrator = new AgentOrchestrator(store, fakeMcp, new ApprovalManager());
+  const events: ChatStreamEvent[] = [];
+
+  try {
+    const conv = await store.createConversation();
+    const startMs = Date.now();
+    await orchestrator.runChatTurn({
+      conversationId: conv.id,
+      userMessage: 'A-1 ve B-2 kartlarını oku',
+      emit: (evt) => events.push(evt),
+    });
+    const elapsedMs = Date.now() - startMs;
+
+    assert.ok(elapsedMs < 230, `expected parallel execution (<230ms), got ${elapsedMs}ms`);
+    assert.deepEqual(capturedToolContents, [
+      { tool_call_id: 'c1', content: 'issue:A-1' },
+      { tool_call_id: 'c2', content: 'issue:B-2' },
+    ]);
+    const doneEvt = events.find((e) => e.type === 'done');
+    assert.ok(doneEvt && doneEvt.type === 'done');
+    assert.equal(doneEvt.message.content, 'İki kart paralel okundu.');
+    assert.deepEqual(
+      doneEvt.message.toolCalls?.map((tc) => tc.id),
+      ['c1', 'c2'],
+    );
+  } finally {
+    if (prevBase === undefined) delete process.env.LITELLM_BASE_URL;
+    else process.env.LITELLM_BASE_URL = prevBase;
+    if (prevKey === undefined) delete process.env.LITELLM_API_KEY;
+    else process.env.LITELLM_API_KEY = prevKey;
+
+    await new Promise<void>((resolve) => mockLiteLLM.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GET /api/mcp/servers compresses responses >= 2KB with gzip when accepted', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-gzip-'));
+  const store = new DataStore(tmpDir, 'gpt-4o');
+  await store.init();
+  const mcpManager = new McpManager();
+  await mcpManager.initAll();
+
+  const app = createApp({ dataStore: store, mcpManager });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const result = await new Promise<{ encoding?: string; body: Buffer }>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: '/api/mcp/servers',
+          method: 'GET',
+          headers: { 'Accept-Encoding': 'gzip' },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () =>
+            resolve({
+              encoding: res.headers['content-encoding'],
+              body: Buffer.concat(chunks),
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+    assert.equal(result.encoding, 'gzip');
+    const decoded = JSON.parse(zlib.gunzipSync(result.body).toString('utf8')) as {
+      servers: Array<{ id: string }>;
+    };
+    assert.ok(decoded.servers.length >= 10);
+  } finally {
+    await mcpManager.closeAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('detectCopilotCli caches default calls and bypasses cache for explicit overrides', () => {
+  clearCopilotCliCache();
+  const prevCustom = process.env.COPILOT_CLI_PATH;
+  try {
+    process.env.COPILOT_CLI_PATH = '/opt/cached/copilot';
+    assert.equal(detectCopilotCli(), '/opt/cached/copilot');
+
+    // Explicit override always bypasses cache
+    assert.equal(
+      detectCopilotCli({ COPILOT_CLI_PATH: '/opt/override/copilot' }),
+      '/opt/override/copilot',
+    );
+    clearCopilotCliCache();
+  } finally {
+    if (prevCustom === undefined) delete process.env.COPILOT_CLI_PATH;
+    else process.env.COPILOT_CLI_PATH = prevCustom;
+    clearCopilotCliCache();
   }
 });

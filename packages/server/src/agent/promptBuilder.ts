@@ -48,37 +48,107 @@ export function detectRelevantCategories(text: string): Set<NoteCategory> {
   return found;
 }
 
+const STOP_WORDS = new Set([
+  'bir', 'veya', 'icin', 'ile', 'olan', 'olarak', 'gibi', 'daha', 'cok', 'her',
+  'ama', 'fakat', 'ancak', 'son', 'yeni', 'nasil', 'neden', 'nedir', 'bunu', 'sunu',
+  'bana', 'ben', 'sen', 'biz', 'siz', 'var', 'yok', 'uzerinde', 'hakkinda', 'kadar',
+  'sonra', 'once', 'simdi', 'bugun', 'lutfen', 'getir', 'bak', 'yap', 'ver',
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were',
+  'not', 'all', 'can', 'has', 'have', 'will', 'you', 'your', 'our',
+]);
+
+const MAX_FULL_NOTES_COUNT = 10;
+const MAX_FULL_NOTES_CHARS = 9_000;
+const MAX_SINGLE_NOTE_CHARS = 2_400;
+const MAX_INDEX_NOTES_LINES = 40;
+
+function normalizePromptText(s: string): string {
+  return s.toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').replace(/i\u0307/g, 'i');
+}
+
+function truncateNoteBody(content: string): string {
+  if (content.length <= MAX_SINGLE_NOTE_CHARS) return content;
+  return `${content.slice(0, MAX_SINGLE_NOTE_CHARS)}\n... [kısaltıldı; tamamı için assistant__search_notes]`;
+}
+
 export function selectNotesForContext(
   activeNotes: UserNote[],
   recentText: string,
 ): { fullNotes: UserNote[]; indexOnlyNotes: UserNote[] } {
   const totalChars = activeNotes.reduce((sum, n) => sum + n.title.length + n.content.length, 0);
-  if (activeNotes.length <= 12 && totalChars <= 8_000) {
+  if (activeNotes.length <= 10 && totalChars <= 6_000) {
     return { fullNotes: activeNotes, indexOnlyNotes: [] };
   }
 
   const relevantCats = detectRelevantCategories(recentText);
-  const normalizeText = (s: string) =>
-    s.toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').replace(/i\u0307/g, 'i');
-  const queryTokens = normalizeText(recentText)
-    .split(/[^a-z0-9çğöşü]+/i)
-    .filter((t) => t.length >= 3);
+  const queryTokens = Array.from(
+    new Set(
+      normalizePromptText(recentText)
+        .split(/[^a-z0-9çğöşü]+/i)
+        .filter((t) => t.length >= 3 && !STOP_WORDS.has(t)),
+    ),
+  );
 
-  const fullNotes: UserNote[] = [];
+  const pinnedNotes: UserNote[] = [];
+  const qualifying: Array<{ note: UserNote; score: number }> = [];
   const indexOnlyNotes: UserNote[] = [];
 
   for (const note of activeNotes) {
-    const isPinned = Boolean(note.pinned);
-    const catMatch = relevantCats.has(note.category);
-    const haystack = normalizeText(`${note.title} ${(note.tags ?? []).join(' ')} ${note.content}`);
-    const keywordMatch = queryTokens.some((tok) => haystack.includes(tok));
+    if (note.pinned) {
+      pinnedNotes.push(note);
+      continue;
+    }
 
-    if (isPinned || catMatch || keywordMatch) {
-      fullNotes.push(note);
+    let score = 0;
+    if (relevantCats.has(note.category)) {
+      score += 4;
+    }
+
+    if (queryTokens.length > 0) {
+      const titleLow = normalizePromptText(note.title);
+      const tagsLow = normalizePromptText((note.tags ?? []).join(' '));
+      const contentLow = normalizePromptText(note.content);
+      let contentBonus = 0;
+      for (const tok of queryTokens) {
+        if (titleLow.includes(tok)) score += 4;
+        if (tagsLow.includes(tok)) score += 4;
+        if (contentBonus < 3 && contentLow.includes(tok)) {
+          contentBonus += 1;
+        }
+      }
+      score += contentBonus;
+    }
+
+    if (score >= 2) {
+      qualifying.push({ note, score });
     } else {
       indexOnlyNotes.push(note);
     }
   }
+
+  qualifying.sort(
+    (a, b) => b.score - a.score || b.note.updatedAt.localeCompare(a.note.updatedAt),
+  );
+
+  const fullNotes: UserNote[] = [...pinnedNotes];
+  let usedChars = pinnedNotes.reduce((sum, n) => sum + n.title.length + n.content.length, 0);
+  let nonPinnedCount = 0;
+
+  for (const { note } of qualifying) {
+    const effectiveLen = note.title.length + Math.min(note.content.length, MAX_SINGLE_NOTE_CHARS);
+    if (
+      nonPinnedCount >= MAX_FULL_NOTES_COUNT ||
+      usedChars + effectiveLen > MAX_FULL_NOTES_CHARS
+    ) {
+      indexOnlyNotes.push(note);
+      continue;
+    }
+    fullNotes.push(note);
+    nonPinnedCount += 1;
+    usedChars += effectiveLen;
+  }
+
+  indexOnlyNotes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   return { fullNotes, indexOnlyNotes };
 }
@@ -152,17 +222,25 @@ Kendi Kendini Geliştiren Kalıcı Hafıza (Otomatik Not Alma):
         for (const n of notes) {
           const tagsSuffix =
             n.tags && n.tags.length > 0 ? ` [etiketler: ${n.tags.join(', ')}]` : '';
-          lines.push(`- **${n.title}** (id: \`${n.id}\`)${tagsSuffix}:\n${n.content}`);
+          const body = n.pinned ? n.content : truncateNoteBody(n.content);
+          lines.push(`- **${n.title}** (id: \`${n.id}\`)${tagsSuffix}:\n${body}`);
         }
       }
       sections.push(`<USER_NOTES>\n${lines.join('\n')}\n</USER_NOTES>`);
     }
 
     if (indexOnlyNotes.length > 0) {
-      const idxLines = indexOnlyNotes.map((n) => {
+      const shownIndex = indexOnlyNotes.slice(0, MAX_INDEX_NOTES_LINES);
+      const remaining = indexOnlyNotes.length - shownIndex.length;
+      const idxLines = shownIndex.map((n) => {
         const tags = n.tags && n.tags.length > 0 ? ` [${n.tags.join(', ')}]` : '';
         return `- [${n.category}] ${n.title}${tags} (id: ${n.id})`;
       });
+      if (remaining > 0) {
+        idxLines.push(
+          `- ... ve ${remaining} aktif not daha (\`assistant__search_notes\` ile arayabilirsin)`,
+        );
+      }
       sections.push(
         `<OTHER_AVAILABLE_NOTES>\nDetayına ihtiyaç duyarsan \`assistant__search_notes\` ile okuyabilirsin:\n${idxLines.join('\n')}\n</OTHER_AVAILABLE_NOTES>`,
       );

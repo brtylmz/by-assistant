@@ -93,39 +93,69 @@ export function parseModelSelection(activeModel: string): {
   return { provider: 'litellm', model: trimmed };
 }
 
+const COPILOT_CLI_CACHE_TTL_MS = 60_000;
+let copilotCliCache: { key: string; value: string | null; expiresAt: number } | null = null;
+
+export function clearCopilotCliCache(): void {
+  copilotCliCache = null;
+}
+
 export function detectCopilotCli(
-  env: NodeJS.ProcessEnv = process.env,
-  execFn: (file: string, args: string[]) => string = (file, args) =>
-    execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
-  platform: NodeJS.Platform = process.platform,
+  env?: NodeJS.ProcessEnv,
+  execFn?: (file: string, args: string[]) => string,
+  platform?: NodeJS.Platform,
 ): string | null {
-  const custom = (env.COPILOT_CLI_PATH ?? '').trim();
+  const isDefaultCall = env === undefined && execFn === undefined && platform === undefined;
+  const resolvedEnv = env ?? process.env;
+  const resolvedPlatform = platform ?? process.platform;
+  const resolvedExec =
+    execFn ??
+    ((file: string, args: string[]) =>
+      execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+
+  const cacheKey = `${resolvedEnv.COPILOT_CLI_PATH ?? ''}\0${resolvedEnv.PATH ?? ''}`;
+  if (isDefaultCall && copilotCliCache && copilotCliCache.key === cacheKey && Date.now() < copilotCliCache.expiresAt) {
+    return copilotCliCache.value;
+  }
+
+  let result: string | null = null;
+  const custom = (resolvedEnv.COPILOT_CLI_PATH ?? '').trim();
   if (custom) {
-    return custom;
-  }
-  const cmd = platform === 'win32' ? 'where' : 'which';
-  try {
-    const out = execFn(cmd, ['copilot']).trim();
-    const candidates = out
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (candidates.length === 0) {
-      return null;
-    }
-    if (platform === 'win32') {
-      const preferredOrder = [/\.exe$/i, /\.cmd$/i, /\.bat$/i, /\.com$/i];
-      for (const pattern of preferredOrder) {
-        const match = candidates.find((c) => pattern.test(c));
-        if (match) return match;
+    result = custom;
+  } else {
+    const cmd = resolvedPlatform === 'win32' ? 'where' : 'which';
+    try {
+      const out = resolvedExec(cmd, ['copilot']).trim();
+      const candidates = out
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (candidates.length > 0) {
+        if (resolvedPlatform === 'win32') {
+          const preferredOrder = [/\.exe$/i, /\.cmd$/i, /\.bat$/i, /\.com$/i];
+          let matched: string | undefined;
+          for (const pattern of preferredOrder) {
+            matched = candidates.find((c) => pattern.test(c));
+            if (matched) break;
+          }
+          result = matched ?? candidates.find((c) => !/\.ps1$/i.test(c)) ?? candidates[0];
+        } else {
+          result = candidates[0];
+        }
       }
-      const nonPs1 = candidates.find((c) => !/\.ps1$/i.test(c));
-      if (nonPs1) return nonPs1;
+    } catch {
+      result = null;
     }
-    return candidates[0];
-  } catch {
-    return null;
   }
+
+  if (isDefaultCall) {
+    copilotCliCache = {
+      key: cacheKey,
+      value: result,
+      expiresAt: Date.now() + COPILOT_CLI_CACHE_TTL_MS,
+    };
+  }
+  return result;
 }
 
 export function getCopilotConfig() {
@@ -183,5 +213,7 @@ export function getAgentRuntimeConfig() {
     mcpToolTimeoutMs: parsePositiveInt(process.env.MCP_TOOL_TIMEOUT_MS, 300_000, 5_000),
     maxIterations: parsePositiveInt(process.env.AGENT_MAX_ITERATIONS, 40, 1, 100),
     approvalTimeoutMs: parsePositiveInt(process.env.APPROVAL_TIMEOUT_MS, 1_800_000, 10_000),
+    historyMaxMessages: parsePositiveInt(process.env.AGENT_HISTORY_MAX_MESSAGES, 24, 4, 200),
+    historyMaxChars: parsePositiveInt(process.env.AGENT_HISTORY_MAX_CHARS, 48_000, 4_000, 400_000),
   };
 }

@@ -12,8 +12,8 @@ import {
   User,
   Wrench,
 } from 'lucide-react';
-import { isValidElement, useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { isValidElement, memo, useState, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { summarizeToolCall } from '../workflowMap.js';
 import { ApprovalCard } from './ApprovalCard.js';
@@ -27,6 +27,7 @@ interface MessageBubbleProps {
     toolCall: ToolCallTrace;
   } | null;
   canRegenerate?: boolean;
+  regeneratePrompt?: string;
   onApprovalDecision?: (
     approvalId: string,
     decision: 'approve' | 'reject',
@@ -36,7 +37,7 @@ interface MessageBubbleProps {
   onSelectAskOption?: (answer: string) => void;
   onOpenMap?: () => void;
   onReusePrompt?: (text: string) => void;
-  onRegenerate?: () => void;
+  onRegenerate?: (prompt: string) => void;
 }
 
 function formatMessageTime(iso: string): string {
@@ -75,11 +76,41 @@ function CodeBlock({ children, className }: { children?: ReactNode; className?: 
   );
 }
 
-export function MessageBubble({
+const REMARK_PLUGINS = [remarkGfm];
+
+const MARKDOWN_COMPONENTS: Components = {
+  a({ href, children, ...props }) {
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+        {children}
+      </a>
+    );
+  },
+  table({ children, ...props }) {
+    return (
+      <div className="my-3 overflow-x-auto rounded-lg border border-slate-800/90">
+        <table {...props}>{children}</table>
+      </div>
+    );
+  },
+  pre({ children }) {
+    if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+      return (
+        <CodeBlock className={children.props.className}>
+          {children.props.children}
+        </CodeBlock>
+      );
+    }
+    return <CodeBlock>{children}</CodeBlock>;
+  },
+};
+
+export const MessageBubble = memo(function MessageBubble({
   message,
   isStreaming,
   pendingApproval,
   canRegenerate = false,
+  regeneratePrompt,
   onApprovalDecision,
   onSelectAskOption,
   onOpenMap,
@@ -215,38 +246,8 @@ export function MessageBubble({
             {message.content ? (
               <div className="markdown-body">
                 <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    a({ href, children, ...props }) {
-                      return (
-                        <a
-                          href={href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          {...props}
-                        >
-                          {children}
-                        </a>
-                      );
-                    },
-                    table({ children, ...props }) {
-                      return (
-                        <div className="my-3 overflow-x-auto rounded-lg border border-slate-800/90">
-                          <table {...props}>{children}</table>
-                        </div>
-                      );
-                    },
-                    pre({ children }) {
-                      if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
-                        return (
-                          <CodeBlock className={children.props.className}>
-                            {children.props.children}
-                          </CodeBlock>
-                        );
-                      }
-                      return <CodeBlock>{children}</CodeBlock>;
-                    },
-                  }}
+                  remarkPlugins={REMARK_PLUGINS}
+                  components={MARKDOWN_COMPONENTS}
                 >
                   {message.content}
                 </ReactMarkdown>
@@ -317,10 +318,10 @@ export function MessageBubble({
               )}
               {copiedMsg ? 'Kopyalandı' : 'Kopyala'}
             </button>
-            {canRegenerate && onRegenerate && (
+            {canRegenerate && regeneratePrompt && onRegenerate && (
               <button
                 type="button"
-                onClick={onRegenerate}
+                onClick={() => onRegenerate(regeneratePrompt)}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -342,4 +343,4 @@ export function MessageBubble({
       </div>
     </div>
   );
-}
+});

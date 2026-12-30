@@ -28,10 +28,31 @@ interface ManagedServer {
   tools: McpToolInfo[];
 }
 
+function cleanInputSchema(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(cleanInputSchema);
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const obj = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === '$schema') continue;
+    out[k] = cleanInputSchema(v);
+  }
+  return out;
+}
+
 export class McpManager {
   private readonly servers = new Map<string, ManagedServer>();
   private readonly toolMap = new Map<string, RegisteredTool>();
   private readonly disabledTools = new Set<string>();
+  private toolVersion = 0;
+
+  getToolVersion(): number {
+    return this.toolVersion;
+  }
 
   async initAll(
     disabledServerIds: Iterable<string> = [],
@@ -88,6 +109,7 @@ export class McpManager {
         });
       }
     }
+    this.toolVersion += 1;
   }
 
   async connectServer(def: McpServerDefinition): Promise<void> {
@@ -145,16 +167,17 @@ export class McpManager {
       managed.error = undefined;
       managed.tools = listResp.tools.map((t) => {
         const fullName = `${def.id}__${t.name}`;
+        const rawSchema = (t.inputSchema as Record<string, unknown>) ?? {
+          type: 'object',
+          properties: {},
+        };
         return {
           name: t.name,
           fullName,
           description: t.description ?? '',
           risk: this.classifyRisk(def, t.name),
           enabled: !this.disabledTools.has(fullName),
-          inputSchema: (t.inputSchema as Record<string, unknown>) ?? {
-            type: 'object',
-            properties: {},
-          },
+          inputSchema: cleanInputSchema(rawSchema) as Record<string, unknown>,
         };
       });
     } catch (err) {

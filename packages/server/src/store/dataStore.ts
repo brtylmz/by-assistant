@@ -101,6 +101,25 @@ interface PersistedConversations {
   conversations: Conversation[];
 }
 
+interface PersistedConversationsIndex {
+  conversations: ConversationSummary[];
+}
+
+function safeConvFilename(id: string): string {
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${safe || 'conv'}.json`;
+}
+
+function buildConversationSummary(c: Conversation): ConversationSummary {
+  return {
+    id: c.id,
+    title: c.title,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    messageCount: c.messages.length,
+  };
+}
+
 function normalizeForMatch(input: string): string {
   return input
     .toLocaleLowerCase('tr-TR')
@@ -127,14 +146,18 @@ export class DataStore {
   private readonly dataDir: string;
   private readonly configPath: string;
   private readonly conversationsPath: string;
+  private readonly conversationsIndexPath: string;
+  private readonly conversationsDir: string;
   private config: PersistedConfig;
-  private conversations: Conversation[];
-  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly conversationMap = new Map<string, Conversation>();
+  private readonly writeQueues = new Map<string, Promise<void>>();
 
   constructor(dataDir = path.join(WORKSPACE_ROOT, 'data'), defaultModel = 'gpt-4o') {
     this.dataDir = dataDir;
     this.configPath = path.join(dataDir, 'config.json');
     this.conversationsPath = path.join(dataDir, 'conversations.json');
+    this.conversationsIndexPath = path.join(dataDir, 'conversations-index.json');
+    this.conversationsDir = path.join(dataDir, 'conversations');
     const nowIso = new Date().toISOString();
     this.config = {
       settings: {
@@ -148,11 +171,21 @@ export class DataStore {
       notes: createStarterNotes(nowIso),
       templates: createStarterTemplates(nowIso),
     };
-    this.conversations = [];
+  }
+
+  private conversationFilePath(id: string): string {
+    return path.join(this.conversationsDir, safeConvFilename(id));
+  }
+
+  private buildSortedSummaries(): ConversationSummary[] {
+    return Array.from(this.conversationMap.values())
+      .map(buildConversationSummary)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   async init(): Promise<void> {
     await fs.mkdir(this.dataDir, { recursive: true });
+    await fs.mkdir(this.conversationsDir, { recursive: true });
 
     try {
       const rawCfg = await fs.readFile(this.configPath, 'utf8');
@@ -209,29 +242,104 @@ export class DataStore {
         );
       }
     } catch {
-      await this.atomicWrite(this.configPath, this.config);
+      await this.atomicWrite(this.configPath, this.config, true);
     }
 
+    this.conversationMap.clear();
+    let loadedFromSplit = false;
     try {
-      const rawConv = await fs.readFile(this.conversationsPath, 'utf8');
-      const parsed = JSON.parse(rawConv) as Partial<PersistedConversations>;
-      if (Array.isArray(parsed.conversations)) {
-        this.conversations = parsed.conversations;
+      const rawIdx = await fs.readFile(this.conversationsIndexPath, 'utf8');
+      const parsedIdx = JSON.parse(rawIdx) as Partial<PersistedConversationsIndex>;
+      if (Array.isArray(parsedIdx.conversations)) {
+        loadedFromSplit = true;
+        await Promise.all(
+          parsedIdx.conversations.map(async (summary) => {
+            if (!summary || typeof summary.id !== 'string') return;
+            try {
+              const rawConv = await fs.readFile(this.conversationFilePath(summary.id), 'utf8');
+              const conv = JSON.parse(rawConv) as Conversation;
+              if (conv && typeof conv.id === 'string' && Array.isArray(conv.messages)) {
+                this.conversationMap.set(conv.id, conv);
+              }
+            } catch {
+              // Skip missing or corrupt individual conversation files cleanly
+            }
+          }),
+        );
       }
     } catch {
-      await this.atomicWrite(this.conversationsPath, { conversations: [] });
+      // Split index not present yet; fall back to legacy conversations.json migration
+    }
+
+    if (!loadedFromSplit) {
+      let migrated = false;
+      try {
+        const rawConv = await fs.readFile(this.conversationsPath, 'utf8');
+        const parsed = JSON.parse(rawConv) as Partial<PersistedConversations>;
+        if (Array.isArray(parsed.conversations)) {
+          for (const conv of parsed.conversations) {
+            if (conv && typeof conv.id === 'string' && Array.isArray(conv.messages)) {
+              this.conversationMap.set(conv.id, conv);
+            }
+          }
+          await Promise.all(
+            Array.from(this.conversationMap.values()).map((conv) =>
+              this.atomicWrite(this.conversationFilePath(conv.id), conv, false),
+            ),
+          );
+          await this.atomicWrite(
+            this.conversationsIndexPath,
+            { conversations: this.buildSortedSummaries() },
+            false,
+          );
+          migrated = true;
+        }
+      } catch {
+        // Legacy file missing or unreadable
+      }
+
+      if (!migrated) {
+        await this.atomicWrite(this.conversationsIndexPath, { conversations: [] }, false);
+      }
     }
   }
 
-  private async atomicWrite(filePath: string, payload: unknown): Promise<void> {
-    const serialized = JSON.stringify(payload, null, 2);
-    this.writeQueue = this.writeQueue.then(async () => {
+  private async atomicWrite(
+    filePath: string,
+    payload: unknown,
+    pretty = true,
+  ): Promise<void> {
+    const serialized = pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload);
+    const prev = this.writeQueues.get(filePath) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
       await fs.mkdir(path.dirname(filePath), { recursive: true });
       const tmpPath = `${filePath}.${crypto.randomUUID()}.tmp`;
       await fs.writeFile(tmpPath, serialized, 'utf8');
       await fs.rename(tmpPath, filePath);
     });
-    await this.writeQueue;
+    this.writeQueues.set(filePath, next);
+    try {
+      await next;
+    } finally {
+      if (this.writeQueues.get(filePath) === next) {
+        this.writeQueues.delete(filePath);
+      }
+    }
+  }
+
+  private async atomicUnlink(filePath: string): Promise<void> {
+    const prev = this.writeQueues.get(filePath) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+      await fs.rm(filePath, { force: true });
+    });
+    this.writeQueues.set(filePath, next);
+    try {
+      await next;
+    } finally {
+      if (this.writeQueues.get(filePath) === next) {
+        this.writeQueues.delete(filePath);
+      }
+    }
   }
 
   getSettings(): AppSettings {
@@ -571,19 +679,11 @@ export class DataStore {
   }
 
   listConversations(): ConversationSummary[] {
-    return [...this.conversations]
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((c) => ({
-        id: c.id,
-        title: c.title,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
-        messageCount: c.messages.length,
-      }));
+    return this.buildSortedSummaries();
   }
 
   getConversation(id: string): Conversation | null {
-    return this.conversations.find((c) => c.id === id) ?? null;
+    return this.conversationMap.get(id) ?? null;
   }
 
   async createConversation(title = 'Yeni Sohbet'): Promise<Conversation> {
@@ -595,16 +695,30 @@ export class DataStore {
       updatedAt: now,
       messages: [],
     };
-    this.conversations.unshift(conv);
-    await this.atomicWrite(this.conversationsPath, { conversations: this.conversations });
+    this.conversationMap.set(conv.id, conv);
+    await Promise.all([
+      this.atomicWrite(this.conversationFilePath(conv.id), conv, false),
+      this.atomicWrite(
+        this.conversationsIndexPath,
+        { conversations: this.buildSortedSummaries() },
+        false,
+      ),
+    ]);
     return conv;
   }
 
   async deleteConversation(id: string): Promise<boolean> {
-    const before = this.conversations.length;
-    this.conversations = this.conversations.filter((c) => c.id !== id);
-    if (this.conversations.length === before) return false;
-    await this.atomicWrite(this.conversationsPath, { conversations: this.conversations });
+    if (!this.conversationMap.delete(id)) {
+      return false;
+    }
+    await Promise.all([
+      this.atomicUnlink(this.conversationFilePath(id)),
+      this.atomicWrite(
+        this.conversationsIndexPath,
+        { conversations: this.buildSortedSummaries() },
+        false,
+      ),
+    ]);
     return true;
   }
 
@@ -613,7 +727,7 @@ export class DataStore {
     message: ChatMessage,
     autoTitleFromUserMessage?: string,
   ): Promise<Conversation> {
-    let conv = this.conversations.find((c) => c.id === conversationId);
+    let conv = this.conversationMap.get(conversationId);
     if (!conv) {
       conv = await this.createConversation();
     }
@@ -628,7 +742,14 @@ export class DataStore {
         conv.title = cleaned.length > 48 ? `${cleaned.slice(0, 48)}...` : cleaned;
       }
     }
-    await this.atomicWrite(this.conversationsPath, { conversations: this.conversations });
+    await Promise.all([
+      this.atomicWrite(this.conversationFilePath(conv.id), conv, false),
+      this.atomicWrite(
+        this.conversationsIndexPath,
+        { conversations: this.buildSortedSummaries() },
+        false,
+      ),
+    ]);
     return conv;
   }
 }

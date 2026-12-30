@@ -3,6 +3,7 @@ import type {
   AskUserPrompt,
   ChatMessage,
   ChatStreamEvent,
+  McpServerInfo,
   NoteCategory,
   ToolCallTrace,
 } from '@by-assistant/shared';
@@ -19,6 +20,7 @@ import {
 import { buildSystemPrompt } from './promptBuilder.js';
 
 const MAX_TOOL_OUTPUT_CHARS = 30_000;
+const MAX_PERSISTED_TOOL_RESULT_CHARS = 16_000;
 
 const VIRTUAL_TOOLS: OpenAIToolSchema[] = [
   {
@@ -145,8 +147,114 @@ function truncateToolOutput(text: string): string {
   return `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n\n... [Çıktı ${MAX_TOOL_OUTPUT_CHARS} karakter sınırında kırpıldı]`;
 }
 
+function truncatePersistedToolResult(text?: string): string | undefined {
+  if (!text || text.length <= MAX_PERSISTED_TOOL_RESULT_CHARS) return text;
+  return `${text.slice(0, MAX_PERSISTED_TOOL_RESULT_CHARS)}\n\n... [Kayıt boyutu için ${MAX_PERSISTED_TOOL_RESULT_CHARS} karakterde kısaltıldı]`;
+}
+
+function compactMiddle(text: string, headChars: number, tailChars: number, label: string): string {
+  return `${text.slice(0, headChars)}\n... [${label}: ${text.length} karakter] ...\n${text.slice(-tailChars)}`;
+}
+
+export function buildBoundedHistoryMessages(
+  messages: ChatMessage[],
+  options?: {
+    maxMessages?: number;
+    maxTotalChars?: number;
+    maxOlderMessageChars?: number;
+  },
+): { messages: OpenAIChatMessage[]; omittedCount: number } {
+  const maxMessages = options?.maxMessages ?? 24;
+  const maxTotalChars = options?.maxTotalChars ?? 48_000;
+  const maxOlderMessageChars = options?.maxOlderMessageChars ?? 4_000;
+
+  if (messages.length === 0) {
+    return { messages: [], omittedCount: 0 };
+  }
+
+  const formatted: OpenAIChatMessage[] = [];
+  let usedChars = 0;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (formatted.length >= maxMessages) break;
+
+    const m = messages[i];
+    const isNewest = i === messages.length - 1;
+    const ageFromEnd = messages.length - 1 - i;
+    let content = m.askUser
+      ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
+      : m.content;
+
+    if (ageFromEnd >= 4 && content.length > maxOlderMessageChars) {
+      content = compactMiddle(content, 2_600, 1_000, 'eski mesaj kısaltıldı');
+    }
+
+    if (isNewest) {
+      if (content.length > maxTotalChars) {
+        content = `${content.slice(0, maxTotalChars)}\n... [mesaj boyutu sınırı nedeniyle kısaltıldı]`;
+      }
+      formatted.push({ role: m.role, content });
+      usedChars += content.length;
+      continue;
+    }
+
+    if (usedChars + content.length > maxTotalChars) {
+      break;
+    }
+    formatted.push({ role: m.role, content });
+    usedChars += content.length;
+  }
+
+  formatted.reverse();
+  return {
+    messages: formatted,
+    omittedCount: Math.max(0, messages.length - formatted.length),
+  };
+}
+
+export function compactToolMessagesForIteration(
+  messages: OpenAIChatMessage[],
+  keepRecentToolMessages = 4,
+  maxOldToolChars = 3_500,
+): OpenAIChatMessage[] {
+  const toolIndices: number[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    if (messages[i].role === 'tool') {
+      toolIndices.push(i);
+    }
+  }
+  if (toolIndices.length <= keepRecentToolMessages) {
+    return messages;
+  }
+
+  const compactableCutoff = toolIndices[toolIndices.length - keepRecentToolMessages];
+  let changed = false;
+  const out = messages.map((msg, idx) => {
+    if (
+      idx < compactableCutoff &&
+      msg.role === 'tool' &&
+      msg.content.length > maxOldToolChars
+    ) {
+      changed = true;
+      return {
+        ...msg,
+        content: compactMiddle(
+          msg.content,
+          2_400,
+          800,
+          'önceki adım araç çıktısı kısaltıldı; orijinal',
+        ),
+      };
+    }
+    return msg;
+  });
+  return changed ? out : messages;
+}
+
 export class AgentOrchestrator {
   private readonly activeRuns = new Map<string, AbortController>();
+  private cachedToolSchemasKey = '';
+  private cachedToolSchemas: OpenAIToolSchema[] = [];
 
   constructor(
     private readonly dataStore: DataStore,
@@ -162,16 +270,38 @@ export class AgentOrchestrator {
     return true;
   }
 
-  private buildToolSchemas(): OpenAIToolSchema[] {
-    const mcpTools: OpenAIToolSchema[] = this.mcpManager.getAllTools().map((t) => ({
-      type: 'function',
-      function: {
-        name: t.fullName,
-        description: `[${t.serverLabel}] ${t.description}`,
-        parameters: t.inputSchema,
-      },
-    }));
-    return [...VIRTUAL_TOOLS, ...mcpTools];
+  private buildToolSchemas(serversInfo: McpServerInfo[]): OpenAIToolSchema[] {
+    const readyServerIds = serversInfo
+      .filter((s) => s.enabled && s.availableForActiveProvider && s.status === 'connected')
+      .map((s) => s.id)
+      .sort();
+    const cacheKey = `${this.mcpManager.getToolVersion()}:${readyServerIds.join(',')}`;
+    if (this.cachedToolSchemasKey === cacheKey) {
+      return this.cachedToolSchemas;
+    }
+
+    const readySet = new Set(readyServerIds);
+    const mcpTools: OpenAIToolSchema[] = this.mcpManager
+      .getAllTools()
+      .filter((t) => readySet.has(t.serverId))
+      .map((t) => ({
+        type: 'function',
+        function: {
+          name: t.fullName,
+          description: `[${t.serverLabel}] ${t.description}`,
+          parameters: t.inputSchema,
+        },
+      }));
+    const schemas = [...VIRTUAL_TOOLS, ...mcpTools];
+    this.cachedToolSchemasKey = cacheKey;
+    this.cachedToolSchemas = schemas;
+    return schemas;
+  }
+
+  private isParallelSafeReadTool(fullName: string): boolean {
+    if (fullName === 'assistant__search_notes') return true;
+    const regTool = this.mcpManager.getTool(fullName);
+    return Boolean(regTool && regTool.risk === 'read');
   }
 
   async runChatTurn(params: {
@@ -352,20 +482,26 @@ export class AgentOrchestrator {
           accumulatedText = firstRes.content;
         }
       } else {
-        const historyMessages: OpenAIChatMessage[] = conversation.messages.map((m) => ({
-          role: m.role,
-          content: m.askUser
-            ? `${m.content ? `${m.content}\n\n` : ''}[Kullanıcıya sorulan soru: ${m.askUser.question}]`
-            : m.content,
-        }));
+        const runtimeCfg = getAgentRuntimeConfig();
+        const { messages: historyMessages, omittedCount } = buildBoundedHistoryMessages(
+          conversation.messages,
+          {
+            maxMessages: runtimeCfg.historyMaxMessages,
+            maxTotalChars: runtimeCfg.historyMaxChars,
+          },
+        );
+        const finalSystemPrompt =
+          omittedCount > 0
+            ? `${systemPrompt}\n\n[Not: Bu sohbetteki en eski ${omittedCount} mesaj bağlam penceresi optimizasyonu nedeniyle dışarıda bırakıldı.]`
+            : systemPrompt;
 
         const messages: OpenAIChatMessage[] = [
-          { role: 'system', content: systemPrompt },
+          { role: 'system', content: finalSystemPrompt },
           ...historyMessages,
         ];
 
-        const tools = this.buildToolSchemas();
-        const maxIterations = getAgentRuntimeConfig().maxIterations;
+        const tools = this.buildToolSchemas(serversInfo);
+        const maxIterations = runtimeCfg.maxIterations;
         let reachedIterationLimit = false;
 
         for (let step = 0; step < maxIterations; step += 1) {
@@ -373,9 +509,12 @@ export class AgentOrchestrator {
             throw new Error('İşlem kullanıcı tarafından durduruldu.');
           }
 
+          const stepMessages =
+            step >= 1 ? compactToolMessagesForIteration(messages) : messages;
+
           const result = await callLiteLLMChatStream({
             model: resolvedModel,
-            messages,
+            messages: stepMessages,
             tools,
             signal: abortController.signal,
             onTextDelta: (delta) => {
@@ -399,10 +538,148 @@ export class AgentOrchestrator {
 
           let shouldPauseForUser = false;
 
-          for (const tc of result.toolCalls) {
+          for (let tcIdx = 0; tcIdx < result.toolCalls.length; ) {
             if (abortController.signal.aborted) {
               throw new Error('İşlem kullanıcı tarafından durduruldu.');
             }
+
+            // Group contiguous read-only tool calls (2+) to run concurrently via Promise.all
+            let batchEnd = tcIdx;
+            while (
+              batchEnd < result.toolCalls.length &&
+              this.isParallelSafeReadTool(result.toolCalls[batchEnd].function.name)
+            ) {
+              batchEnd += 1;
+            }
+
+            if (batchEnd - tcIdx >= 2) {
+              const batch = result.toolCalls.slice(tcIdx, batchEnd);
+              const prepared = batch.map((tc) => {
+                const fullName = tc.function.name;
+                const args = safeParseJson(tc.function.arguments);
+                const startedAtMs = Date.now();
+                const startedAt = new Date(startedAtMs).toISOString();
+
+                if (fullName === 'assistant__search_notes') {
+                  const trace: ToolCallTrace = {
+                    id: tc.id,
+                    serverId: 'assistant',
+                    serverLabel: 'Asistan Hafıza',
+                    toolName: 'search_notes',
+                    risk: 'read',
+                    args,
+                    status: 'running',
+                    startedAt,
+                  };
+                  emit({ type: 'tool_start', toolCall: trace });
+                  return { tc, fullName, args, startedAtMs, trace };
+                }
+
+                const regTool = this.mcpManager.getTool(fullName)!;
+                const trace: ToolCallTrace = {
+                  id: tc.id,
+                  serverId: regTool.serverId,
+                  serverLabel: regTool.serverLabel,
+                  toolName: regTool.toolName,
+                  risk: regTool.risk,
+                  args,
+                  status: 'running',
+                  startedAt,
+                };
+                emit({ type: 'tool_start', toolCall: trace });
+                return { tc, fullName, args, startedAtMs, trace };
+              });
+
+              const settled = await Promise.all(
+                prepared.map(async (item) => {
+                  const { tc, fullName, args, startedAtMs, trace } = item;
+                  if (fullName === 'assistant__search_notes') {
+                    const notes = this.dataStore.searchNotes({
+                      category:
+                        typeof args.category === 'string'
+                          ? (args.category as NoteCategory)
+                          : undefined,
+                      query: typeof args.query === 'string' ? args.query : undefined,
+                      tags: Array.isArray(args.tags) ? args.tags.map((t) => String(t)) : undefined,
+                    });
+                    const resultText = JSON.stringify({ count: notes.length, notes });
+                    trace.status = 'completed';
+                    trace.result = resultText;
+                    trace.durationMs = Date.now() - startedAtMs;
+                    emit({
+                      type: 'tool_result',
+                      toolCallId: trace.id,
+                      status: 'completed',
+                      result: resultText,
+                      durationMs: trace.durationMs,
+                    });
+                    return { trace, toolCallId: tc.id, content: resultText };
+                  }
+
+                  try {
+                    const toolOut = await this.mcpManager.callTool(fullName, args, {
+                      signal: abortController.signal,
+                    });
+                    const boundedText = truncateToolOutput(toolOut.text);
+                    trace.durationMs = Date.now() - startedAtMs;
+                    if (toolOut.isError) {
+                      trace.status = 'error';
+                      trace.error = boundedText;
+                      emit({
+                        type: 'tool_result',
+                        toolCallId: trace.id,
+                        status: 'error',
+                        error: boundedText,
+                        durationMs: trace.durationMs,
+                      });
+                    } else {
+                      trace.status = 'completed';
+                      trace.result = boundedText;
+                      emit({
+                        type: 'tool_result',
+                        toolCallId: trace.id,
+                        status: 'completed',
+                        result: boundedText,
+                        durationMs: trace.durationMs,
+                      });
+                    }
+                    return { trace, toolCallId: tc.id, content: boundedText };
+                  } catch (err) {
+                    const errMsg = err instanceof Error ? err.message : String(err);
+                    trace.status = 'error';
+                    trace.error = errMsg;
+                    trace.durationMs = Date.now() - startedAtMs;
+                    emit({
+                      type: 'tool_result',
+                      toolCallId: trace.id,
+                      status: 'error',
+                      error: errMsg,
+                      durationMs: trace.durationMs,
+                    });
+                    return {
+                      trace,
+                      toolCallId: tc.id,
+                      content: `Araç çalıştırma hatası: ${errMsg}`,
+                    };
+                  }
+                }),
+              );
+
+              for (const item of settled) {
+                toolCallsTrace.push(item.trace);
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: item.toolCallId,
+                  content: item.content,
+                });
+              }
+
+              tcIdx = batchEnd;
+              continue;
+            }
+
+            const tc = result.toolCalls[tcIdx];
+            tcIdx += 1;
 
             const fullName = tc.function.name;
             const args = safeParseJson(tc.function.arguments);
@@ -762,12 +1039,20 @@ export class AgentOrchestrator {
         }
       }
 
+      const persistedToolCalls =
+        toolCallsTrace.length > 0
+          ? toolCallsTrace.map((tc) => ({
+              ...tc,
+              result: truncatePersistedToolResult(tc.result),
+            }))
+          : undefined;
+
       const assistantMsg: ChatMessage = {
         id: assistantMsgId,
         role: 'assistant',
         content: accumulatedText,
         createdAt: new Date().toISOString(),
-        toolCalls: toolCallsTrace.length > 0 ? toolCallsTrace : undefined,
+        toolCalls: persistedToolCalls,
         askUser: askUserPrompt,
       };
 

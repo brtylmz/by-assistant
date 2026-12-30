@@ -17,9 +17,11 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { summarizeToolCall } from '../workflowMap.js';
 import { MessageBubble } from './MessageBubble.js';
+
+const MESSAGE_PAGE_SIZE = 40;
 
 interface ChatViewProps {
   conversationId: string | null;
@@ -83,6 +85,7 @@ export function ChatView({
   onApprovalDecision,
 }: ChatViewProps) {
   const [draftsByConv, setDraftsByConv] = useState<Record<string, string>>({});
+  const [visibleCountByConv, setVisibleCountByConv] = useState<Record<string, number>>({});
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
   const [templateSearch, setTemplateSearch] = useState('');
   const [showScrollDown, setShowScrollDown] = useState(false);
@@ -92,12 +95,26 @@ export function ChatView({
   const prevConvIdRef = useRef<string | null>(conversationId);
   const needsInstantScrollRef = useRef(true);
   const isNearBottomRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const pendingScrollAdjustRef = useRef<number | null>(null);
+  const latestRef = useRef({ isBusy, onSendMessage });
+  latestRef.current = { isBusy, onSendMessage };
   const draftKey = conversationId ?? '__new__';
   const input = draftsByConv[draftKey] ?? '';
 
-  const setInput = (next: string) => {
-    setDraftsByConv((prev) => ({ ...prev, [draftKey]: next }));
-  };
+  const visibleCount = visibleCountByConv[draftKey] ?? MESSAGE_PAGE_SIZE;
+  const hiddenCount = Math.max(0, messages.length - visibleCount);
+  const visibleMessages = useMemo(
+    () => (hiddenCount > 0 ? messages.slice(hiddenCount) : messages),
+    [messages, hiddenCount],
+  );
+
+  const setInput = useCallback(
+    (next: string) => {
+      setDraftsByConv((prev) => ({ ...prev, [draftKey]: next }));
+    },
+    [draftKey],
+  );
 
   // Slash-command template trigger when input starts with "/"
   const slashQuery =
@@ -137,16 +154,28 @@ export function ChatView({
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [menuVisible, slashQuery]);
+  }, [menuVisible, slashQuery, setInput]);
 
-  const filteredTemplates = templates.filter((tpl) => {
-    if (!effectiveSearch) return true;
-    return (
-      tpl.title.toLowerCase().includes(effectiveSearch) ||
-      tpl.prompt.toLowerCase().includes(effectiveSearch) ||
-      (tpl.category ?? '').toLowerCase().includes(effectiveSearch)
-    );
-  });
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  const filteredTemplates = useMemo(
+    () =>
+      templates.filter((tpl) => {
+        if (!effectiveSearch) return true;
+        return (
+          tpl.title.toLowerCase().includes(effectiveSearch) ||
+          tpl.prompt.toLowerCase().includes(effectiveSearch) ||
+          (tpl.category ?? '').toLowerCase().includes(effectiveSearch)
+        );
+      }),
+    [templates, effectiveSearch],
+  );
 
   const starterCards =
     templates.length > 0
@@ -186,6 +215,19 @@ export function ChatView({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
+  // Preserve viewport anchor when expanding older messages above the current scroll position
+  useLayoutEffect(() => {
+    const prevHeight = pendingScrollAdjustRef.current;
+    if (prevHeight === null) return;
+    pendingScrollAdjustRef.current = null;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - prevHeight;
+    if (delta > 0) {
+      el.scrollTop += delta;
+    }
+  }, [visibleCount]);
+
   useLayoutEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -205,8 +247,14 @@ export function ChatView({
       return;
     }
 
-    if (isNearBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
+    if (isNearBottomRef.current && scrollRafRef.current === null) {
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const container = scrollContainerRef.current;
+        if (container && isNearBottomRef.current) {
+          container.scrollTop = container.scrollHeight;
+        }
+      });
     }
   }, [conversationId, messages, streamingMessage, pendingApproval]);
 
@@ -220,9 +268,38 @@ export function ChatView({
     onSendMessage(trimmed);
   };
 
-  const handleReusePrompt = (text: string) => {
-    setInput(text);
-    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  const handleReusePrompt = useCallback(
+    (text: string) => {
+      setDraftsByConv((prev) => ({ ...prev, [draftKey]: text }));
+      window.setTimeout(() => textareaRef.current?.focus(), 0);
+    },
+    [draftKey],
+  );
+
+  const handleSelectAskOption = useCallback((ans: string) => {
+    if (!latestRef.current.isBusy) {
+      latestRef.current.onSendMessage(ans);
+    }
+  }, []);
+
+  const handleRegenerate = useCallback((prompt: string) => {
+    if (!latestRef.current.isBusy) {
+      latestRef.current.onSendMessage(prompt);
+    }
+  }, []);
+
+  const handleShowMoreMessages = (showAll = false) => {
+    const el = scrollContainerRef.current;
+    if (el) {
+      pendingScrollAdjustRef.current = el.scrollHeight;
+    }
+    setVisibleCountByConv((prev) => {
+      const current = prev[draftKey] ?? MESSAGE_PAGE_SIZE;
+      return {
+        ...prev,
+        [draftKey]: showAll ? messages.length : Math.min(messages.length, current + MESSAGE_PAGE_SIZE),
+      };
+    });
   };
 
   const isEmpty = messages.length === 0 && !streamingMessage;
@@ -299,30 +376,43 @@ export function ChatView({
             </div>
           ) : (
             <>
-              {messages.map((msg, idx) => {
+              {hiddenCount > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-800/80 bg-slate-900/55 px-3 py-2 text-xs text-slate-300">
+                  <button
+                    type="button"
+                    onClick={() => handleShowMoreMessages(false)}
+                    className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+                  >
+                    Önceki {hiddenCount} mesajdan +{Math.min(MESSAGE_PAGE_SIZE, hiddenCount)} göster
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShowMoreMessages(true)}
+                    className="rounded-lg border border-slate-700 px-2.5 py-1 font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                  >
+                    Tümünü göster
+                  </button>
+                </div>
+              )}
+
+              {visibleMessages.map((msg, idx) => {
+                const absIdx = hiddenCount + idx;
                 const prevUser =
-                  msg.role === 'assistant' && idx > 0 && messages[idx - 1]?.role === 'user'
-                    ? messages[idx - 1]
+                  msg.role === 'assistant' && absIdx > 0 && messages[absIdx - 1]?.role === 'user'
+                    ? messages[absIdx - 1]
                     : null;
-                const isLastAssistant = msg.role === 'assistant' && idx === messages.length - 1;
+                const isLastAssistant = msg.role === 'assistant' && absIdx === messages.length - 1;
 
                 return (
                   <MessageBubble
                     key={msg.id}
                     message={msg}
                     canRegenerate={Boolean(!isBusy && isLastAssistant && prevUser)}
-                    onRegenerate={
-                      prevUser
-                        ? () => {
-                            if (!isBusy) onSendMessage(prevUser.content);
-                          }
-                        : undefined
-                    }
+                    regeneratePrompt={prevUser?.content}
+                    onRegenerate={handleRegenerate}
                     onReusePrompt={handleReusePrompt}
                     onOpenMap={onOpenMap}
-                    onSelectAskOption={(ans) => {
-                      if (!isBusy) onSendMessage(ans);
-                    }}
+                    onSelectAskOption={handleSelectAskOption}
                   />
                 );
               })}
@@ -334,9 +424,7 @@ export function ChatView({
                   pendingApproval={pendingApproval}
                   onApprovalDecision={onApprovalDecision}
                   onOpenMap={onOpenMap}
-                  onSelectAskOption={(ans) => {
-                    if (!isBusy) onSendMessage(ans);
-                  }}
+                  onSelectAskOption={handleSelectAskOption}
                 />
               )}
             </>

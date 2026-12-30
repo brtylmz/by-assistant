@@ -122,6 +122,9 @@ export function App() {
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const selectRequestSeqRef = useRef<Map<string, number>>(new Map());
+  const loadedConvUpdatedAtRef = useRef<Map<string, string>>(new Map());
+  const conversationsRef = useRef<ConversationSummary[]>([]);
+  conversationsRef.current = conversations;
 
   const showToast = useCallback(
     (message: string, tone: ToastState['tone'] = 'info') => {
@@ -164,40 +167,58 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [toggleSidebar]);
 
-  const loadConversationMessages = useCallback(async (id: string) => {
-    if (abortControllersRef.current.has(id)) {
-      return;
-    }
-    const nextSeq = (selectRequestSeqRef.current.get(id) ?? 0) + 1;
-    selectRequestSeqRef.current.set(id, nextSeq);
+  const loadConversationMessages = useCallback(
+    async (id: string, options?: { force?: boolean }) => {
+      if (abortControllersRef.current.has(id)) {
+        return;
+      }
+      if (!options?.force) {
+        const cachedUpdatedAt = loadedConvUpdatedAtRef.current.get(id);
+        const summaryUpdatedAt = conversationsRef.current.find((c) => c.id === id)?.updatedAt;
+        if (cachedUpdatedAt && summaryUpdatedAt && cachedUpdatedAt === summaryUpdatedAt) {
+          return;
+        }
+      }
+      const nextSeq = (selectRequestSeqRef.current.get(id) ?? 0) + 1;
+      selectRequestSeqRef.current.set(id, nextSeq);
 
-    const conv = await getConversation(id);
-    if (selectRequestSeqRef.current.get(id) !== nextSeq) {
-      return;
-    }
-    setChatState((prev) =>
-      setConversationMessages(prev, conv.id, conv.messages, { preserveIfRunning: true }),
-    );
-  }, []);
+      const conv = await getConversation(id);
+      if (selectRequestSeqRef.current.get(id) !== nextSeq) {
+        return;
+      }
+      loadedConvUpdatedAtRef.current.set(conv.id, conv.updatedAt);
+      setChatState((prev) =>
+        setConversationMessages(prev, conv.id, conv.messages, { preserveIfRunning: true }),
+      );
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
+    // Fetch models independently so a slow LiteLLM /models upstream never blocks initial paint
+    getModels()
+      .then((modelInfo) => {
+        if (cancelled) return;
+        setModelOptions(modelInfo.modelOptions);
+        setLitellmConfigured(modelInfo.configured);
+        setCopilotAvailable(modelInfo.providers.copilot.available);
+      })
+      .catch(() => {});
+
     (async () => {
       try {
-        const [convs, cfg, modelInfo, notesList, templatesList, mcpInfo] = await Promise.all([
+        const [convs, cfg, notesList, templatesList, mcpInfo] = await Promise.all([
           getConversations(),
           getSettings(),
-          getModels(),
           getNotes(),
           getTemplates(),
           getMcpServers(),
         ]);
         if (cancelled) return;
+        conversationsRef.current = convs;
         setConversations(convs);
         setSettings(cfg.settings);
-        setModelOptions(modelInfo.modelOptions);
-        setLitellmConfigured(modelInfo.configured);
-        setCopilotAvailable(modelInfo.providers.copilot.available);
         setNotes(notesList);
         setTemplates(templatesList);
         setServers(mcpInfo.servers);
@@ -206,7 +227,7 @@ export function App() {
         if (convs.length > 0) {
           const firstId = convs[0].id;
           setSplitLayout({ paneIds: [firstId], focusedIndex: 0 });
-          await loadConversationMessages(firstId);
+          await loadConversationMessages(firstId, { force: true });
         }
       } catch (err) {
         if (!cancelled) {
@@ -219,35 +240,42 @@ export function App() {
     };
   }, [loadConversationMessages]);
 
-  const handleSelectConversation = async (id: string) => {
-    setGlobalError(null);
-    setSplitLayout((prev) => selectConversationInLayout(prev, id));
-    setChatState((prev) => clearConversationError(prev, id));
-    try {
-      await loadConversationMessages(id);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setChatState((prev) => finishConversationRun(prev, id, msg));
-    }
-  };
+  const handleSelectConversation = useCallback(
+    async (id: string) => {
+      setGlobalError(null);
+      setSplitLayout((prev) => selectConversationInLayout(prev, id));
+      setChatState((prev) => clearConversationError(prev, id));
+      try {
+        await loadConversationMessages(id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setChatState((prev) => finishConversationRun(prev, id, msg));
+      }
+    },
+    [loadConversationMessages],
+  );
 
-  const handleOpenInSplit = async (id: string, targetPaneIndex?: number) => {
-    setGlobalError(null);
-    setViewMode('chat');
-    setSplitLayout((prev) => openConversationInSplit(prev, id, targetPaneIndex));
-    setChatState((prev) => clearConversationError(prev, id));
-    try {
-      await loadConversationMessages(id);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setChatState((prev) => finishConversationRun(prev, id, msg));
-    }
-  };
+  const handleOpenInSplit = useCallback(
+    async (id: string, targetPaneIndex?: number) => {
+      setGlobalError(null);
+      setViewMode('chat');
+      setSplitLayout((prev) => openConversationInSplit(prev, id, targetPaneIndex));
+      setChatState((prev) => clearConversationError(prev, id));
+      try {
+        await loadConversationMessages(id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setChatState((prev) => finishConversationRun(prev, id, msg));
+      }
+    },
+    [loadConversationMessages],
+  );
 
-  const handleNewConversation = async () => {
+  const handleNewConversation = useCallback(async () => {
     setGlobalError(null);
     try {
       const conv = await createConversation();
+      loadedConvUpdatedAtRef.current.set(conv.id, conv.updatedAt);
       setSplitLayout((prev) => selectConversationInLayout(prev, conv.id));
       setChatState((prev) => setConversationMessages(prev, conv.id, []));
       setConversations(await getConversations());
@@ -257,36 +285,47 @@ export function App() {
       setGlobalError(msg);
       showToast(msg, 'error');
     }
-  };
+  }, [showToast]);
 
-  const handleDeleteConversation = async (id: string) => {
-    try {
-      const running = chatState.streamsByConv[id];
-      if (running?.runId) {
-        await cancelChatRun(running.runId).catch(() => {});
+  const streamsByConvRef = useRef(chatState.streamsByConv);
+  streamsByConvRef.current = chatState.streamsByConv;
+  const splitLayoutRef = useRef(splitLayout);
+  splitLayoutRef.current = splitLayout;
+
+  const handleDeleteConversation = useCallback(
+    async (id: string) => {
+      try {
+        const running = streamsByConvRef.current[id];
+        if (running?.runId) {
+          await cancelChatRun(running.runId).catch(() => {});
+        }
+        abortControllersRef.current.get(id)?.abort();
+        abortControllersRef.current.delete(id);
+        loadedConvUpdatedAtRef.current.delete(id);
+
+        await deleteConversation(id);
+        setChatState((prev) => removeConversationState(prev, id));
+
+        const updated = await getConversations();
+        conversationsRef.current = updated;
+        setConversations(updated);
+        const fallbackId = updated.length > 0 ? updated[0].id : null;
+        const currentLayout = splitLayoutRef.current;
+        const wasSinglePaneDeleted =
+          currentLayout.paneIds.length === 1 && currentLayout.paneIds[0] === id;
+        setSplitLayout((prev) => removeConversationFromLayout(prev, id, fallbackId));
+        if (wasSinglePaneDeleted && fallbackId) {
+          await loadConversationMessages(fallbackId);
+        }
+        showToast('Sohbet silindi.', 'info');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setGlobalError(msg);
+        showToast(msg, 'error');
       }
-      abortControllersRef.current.get(id)?.abort();
-      abortControllersRef.current.delete(id);
-
-      await deleteConversation(id);
-      setChatState((prev) => removeConversationState(prev, id));
-
-      const updated = await getConversations();
-      setConversations(updated);
-      const fallbackId = updated.length > 0 ? updated[0].id : null;
-      const wasSinglePaneDeleted =
-        splitLayout.paneIds.length === 1 && splitLayout.paneIds[0] === id;
-      setSplitLayout((prev) => removeConversationFromLayout(prev, id, fallbackId));
-      if (wasSinglePaneDeleted && fallbackId) {
-        await loadConversationMessages(fallbackId);
-      }
-      showToast('Sohbet silindi.', 'info');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setGlobalError(msg);
-      showToast(msg, 'error');
-    }
-  };
+    },
+    [loadConversationMessages, showToast],
+  );
 
   const handleSendMessage = async (
     paneConvId: string | null,
@@ -299,6 +338,7 @@ export function App() {
       try {
         const conv = await createConversation();
         targetConvId = conv.id;
+        loadedConvUpdatedAtRef.current.set(conv.id, conv.updatedAt);
         setSplitLayout((prev) => setPaneConversation(prev, paneIndex, targetConvId));
         setConversations(await getConversations());
       } catch (err) {
@@ -337,23 +377,83 @@ export function App() {
     abortControllersRef.current.set(targetConvId, controller);
     let receivedTerminalEvent = false;
 
+    // Coalesce high-frequency text_delta events into frame-paced updates while preserving exact order
+    let pendingDelta = '';
+    let flushRafId: number | null = null;
+    let flushTimerId: number | null = null;
+    const cancelScheduledFlush = () => {
+      if (flushRafId !== null) {
+        window.cancelAnimationFrame(flushRafId);
+        flushRafId = null;
+      }
+      if (flushTimerId !== null) {
+        window.clearTimeout(flushTimerId);
+        flushTimerId = null;
+      }
+    };
+    const flushPendingDelta = () => {
+      cancelScheduledFlush();
+      if (!pendingDelta) return;
+      const chunk = pendingDelta;
+      pendingDelta = '';
+      setChatState((prev) =>
+        applyStreamEvent(prev, targetConvId, { type: 'text_delta', delta: chunk }),
+      );
+    };
+    const scheduleDeltaFlush = () => {
+      if (flushRafId !== null || flushTimerId !== null) return;
+      flushRafId = window.requestAnimationFrame(() => {
+        flushPendingDelta();
+      });
+      // Fallback timer ensures deltas still flush promptly when tab is backgrounded
+      flushTimerId = window.setTimeout(() => {
+        flushPendingDelta();
+      }, 32);
+    };
+
     try {
       await streamChat(
         { conversationId: targetConvId, message: text, model: settings.activeModel },
         (event) => {
+          if (event.type === 'text_delta') {
+            pendingDelta += event.delta;
+            scheduleDeltaFlush();
+            return;
+          }
+
+          flushPendingDelta();
           setChatState((prev) => applyStreamEvent(prev, targetConvId, event));
           if (event.type === 'done') {
             receivedTerminalEvent = true;
-            Promise.all([getConversations(), getNotes()])
-              .then(([c, n]) => {
+            loadedConvUpdatedAtRef.current.delete(targetConvId);
+            const notesChanged = Boolean(
+              event.message.toolCalls?.some(
+                (tc) =>
+                  tc.serverId === 'assistant' &&
+                  (tc.toolName === 'save_note' || tc.toolName === 'delete_note'),
+              ),
+            );
+            getConversations()
+              .then((c) => {
+                conversationsRef.current = c;
                 setConversations(c);
-                setNotes(n);
+                const latest = c.find((item) => item.id === targetConvId);
+                if (latest) {
+                  loadedConvUpdatedAtRef.current.set(latest.id, latest.updatedAt);
+                }
               })
               .catch(() => {});
+            if (notesChanged) {
+              getNotes()
+                .then((n) => setNotes(n))
+                .catch(() => {});
+            }
           } else if (event.type === 'error') {
             receivedTerminalEvent = true;
+            loadedConvUpdatedAtRef.current.delete(targetConvId);
             getConversation(targetConvId)
               .then((c) => {
+                loadedConvUpdatedAtRef.current.set(c.id, c.updatedAt);
                 setChatState((prev) =>
                   setConversationMessages(prev, targetConvId, c.messages, {
                     preserveIfRunning: true,
@@ -366,7 +466,10 @@ export function App() {
         controller.signal,
       );
 
+      flushPendingDelta();
+
       if (!receivedTerminalEvent && !controller.signal.aborted) {
+        loadedConvUpdatedAtRef.current.delete(targetConvId);
         setChatState((prev) =>
           finishConversationRun(
             prev,
@@ -376,6 +479,7 @@ export function App() {
         );
         getConversation(targetConvId)
           .then((c) => {
+            loadedConvUpdatedAtRef.current.set(c.id, c.updatedAt);
             setChatState((prev) =>
               setConversationMessages(prev, targetConvId, c.messages, {
                 preserveIfRunning: true,
@@ -385,11 +489,13 @@ export function App() {
           .catch(() => {});
       }
     } catch (err) {
+      flushPendingDelta();
       if ((err as Error).name !== 'AbortError') {
         const msg = err instanceof Error ? err.message : String(err);
         setChatState((prev) => finishConversationRun(prev, targetConvId, msg));
       }
     } finally {
+      cancelScheduledFlush();
       if (abortControllersRef.current.get(targetConvId) === controller) {
         abortControllersRef.current.delete(targetConvId);
       }
@@ -467,35 +573,41 @@ export function App() {
     [showToast],
   );
 
-  const handleChangeModel = async (activeModel: string) => {
-    try {
-      const updated = await updateSettings({ activeModel });
-      setSettings(updated);
-      await refreshMcp();
-      showToast(`Model değiştirildi: ${activeModel}`, 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setGlobalError(msg);
-      showToast(msg, 'error');
-    }
-  };
+  const handleChangeModel = useCallback(
+    async (activeModel: string) => {
+      try {
+        const updated = await updateSettings({ activeModel });
+        setSettings(updated);
+        await refreshMcp();
+        showToast(`Model değiştirildi: ${activeModel}`, 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setGlobalError(msg);
+        showToast(msg, 'error');
+      }
+    },
+    [refreshMcp, showToast],
+  );
 
-  const handleChangeApprovalMode = async (approvalMode: ApprovalMode) => {
-    try {
-      const updated = await updateSettings({ approvalMode });
-      setSettings(updated);
-      showToast(
-        approvalMode === 'auto'
-          ? 'Yazma onayı: Otomatik mod.'
-          : 'Yazma onayı: Onay sor modu.',
-        'info',
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setGlobalError(msg);
-      showToast(msg, 'error');
-    }
-  };
+  const handleChangeApprovalMode = useCallback(
+    async (approvalMode: ApprovalMode) => {
+      try {
+        const updated = await updateSettings({ approvalMode });
+        setSettings(updated);
+        showToast(
+          approvalMode === 'auto'
+            ? 'Yazma onayı: Otomatik mod.'
+            : 'Yazma onayı: Onay sor modu.',
+          'info',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setGlobalError(msg);
+        showToast(msg, 'error');
+      }
+    },
+    [showToast],
+  );
 
   const conversationTitles = useMemo(() => {
     const map = new Map<string, string>();
@@ -505,18 +617,19 @@ export function App() {
     return map;
   }, [conversations]);
 
+  const runningConvKey = Object.keys(chatState.streamsByConv).sort().join('\0');
   const runningConversationIds = useMemo(
-    () => new Set(Object.keys(chatState.streamsByConv)),
-    [chatState.streamsByConv],
+    () => new Set(runningConvKey ? runningConvKey.split('\0') : []),
+    [runningConvKey],
   );
+  const approvalConvKey = Object.entries(chatState.streamsByConv)
+    .filter(([, run]) => Boolean(run.pendingApproval))
+    .map(([id]) => id)
+    .sort()
+    .join('\0');
   const approvalPendingConversationIds = useMemo(
-    () =>
-      new Set(
-        Object.entries(chatState.streamsByConv)
-          .filter(([, run]) => Boolean(run.pendingApproval))
-          .map(([id]) => id),
-      ),
-    [chatState.streamsByConv],
+    () => new Set(approvalConvKey ? approvalConvKey.split('\0') : []),
+    [approvalConvKey],
   );
   const activeToolCallsCount = useMemo(
     () =>
@@ -530,7 +643,23 @@ export function App() {
     [chatState.streamsByConv],
   );
 
-  const activeNotesCount = notes.filter((n) => n.enabled).length;
+  const handleOpenTemplatesModal = useCallback(() => setTemplatesModalOpen(true), []);
+  const handleOpenNotesModal = useCallback(() => setNotesModalOpen(true), []);
+  const handleOpenMcpModal = useCallback(() => setMcpModalOpen(true), []);
+  const handleDragConversationStart = useCallback((id: string) => setDraggingConvId(id), []);
+  const handleDragConversationEnd = useCallback(() => {
+    setDraggingConvId(null);
+    setDragHoverPaneIndex(null);
+  }, []);
+  const handleResetSinglePane = useCallback(
+    () => setSplitLayout((prev) => maximizeSplitPane(prev, prev.focusedIndex)),
+    [],
+  );
+
+  const activeNotesCount = useMemo(
+    () => notes.filter((n) => n.enabled).length,
+    [notes],
+  );
   const activeMessages = activeConvId ? (chatState.messagesByConv[activeConvId] ?? []) : [];
   const activeRun = activeConvId ? chatState.streamsByConv[activeConvId] : undefined;
   const activeError =
@@ -558,23 +687,14 @@ export function App() {
         templatesCount={templates.length}
         servers={servers}
         onSelectConversation={handleSelectConversation}
-        onOpenInSplit={(id) => {
-          void handleOpenInSplit(id);
-        }}
-        onDragConversationStart={(id) => setDraggingConvId(id)}
-        onDragConversationEnd={() => {
-          setDraggingConvId(null);
-          setDragHoverPaneIndex(null);
-        }}
-        onNewConversation={() => {
-          void handleNewConversation();
-        }}
-        onDeleteConversation={(id) => {
-          void handleDeleteConversation(id);
-        }}
-        onOpenTemplatesModal={() => setTemplatesModalOpen(true)}
-        onOpenNotesModal={() => setNotesModalOpen(true)}
-        onOpenMcpModal={() => setMcpModalOpen(true)}
+        onOpenInSplit={handleOpenInSplit}
+        onDragConversationStart={handleDragConversationStart}
+        onDragConversationEnd={handleDragConversationEnd}
+        onNewConversation={handleNewConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onOpenTemplatesModal={handleOpenTemplatesModal}
+        onOpenNotesModal={handleOpenNotesModal}
+        onOpenMcpModal={handleOpenMcpModal}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -591,15 +711,9 @@ export function App() {
           splitPaneCount={paneCount}
           onToggleSidebar={toggleSidebar}
           onChangeViewMode={setViewMode}
-          onResetSinglePane={() =>
-            setSplitLayout((prev) => maximizeSplitPane(prev, prev.focusedIndex))
-          }
-          onChangeModel={(m) => {
-            void handleChangeModel(m);
-          }}
-          onChangeApprovalMode={(mode) => {
-            void handleChangeApprovalMode(mode);
-          }}
+          onResetSinglePane={handleResetSinglePane}
+          onChangeModel={handleChangeModel}
+          onChangeApprovalMode={handleChangeApprovalMode}
         />
 
         {viewMode === 'map' ? (
