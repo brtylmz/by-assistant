@@ -346,3 +346,73 @@ test('buildWorkflowMapSnapshot reflects partially and fully disabled MCP tools',
   assert.equal(byId.get('outlook')?.toolCount, 0);
   assert.equal(byId.get('outlook')?.status, 'disabled');
 });
+
+test('buildWorkflowMapSnapshot renders orchestrator subagent node and delegated MCP edges', () => {
+  const servers = [
+    makeServer('opensearch', {
+      label: 'OpenSearch',
+      tools: [
+        {
+          name: 'search_logs',
+          fullName: 'opensearch__search_logs',
+          description: 'Search logs',
+          risk: 'read',
+          enabled: true,
+          inputSchema: { type: 'object' },
+        },
+      ],
+    }),
+  ];
+
+  const now = new Date().toISOString();
+  const snap = buildWorkflowMapSnapshot({
+    servers,
+    calls: [
+      {
+        id: 'sub-1',
+        serverId: 'subagent',
+        serverLabel: 'Alt Ajan',
+        toolName: 'delegate_task',
+        risk: 'read',
+        args: { role: 'Log Araştırmacısı', task: '5xx hatalarını özetle' },
+        status: 'running',
+        startedAt: now,
+        actorModel: 'gpt-4o-mini',
+        subagentRole: 'Log Araştırmacısı',
+      },
+      {
+        id: 'sub-1::os-1',
+        serverId: 'opensearch',
+        serverLabel: 'OpenSearch',
+        toolName: 'search_logs',
+        risk: 'read',
+        args: { query: 'status:500' },
+        status: 'running',
+        startedAt: now,
+        parentToolCallId: 'sub-1',
+        actorModel: 'gpt-4o-mini',
+        subagentRole: 'Log Araştırmacısı',
+      },
+    ],
+    activeProvider: 'litellm',
+    activeModel: 'gpt-4o',
+    agentMode: 'orchestrator',
+    subagentModel: 'gpt-4o-mini',
+    approvalMode: 'ask',
+    isBusy: true,
+    isStreamingText: false,
+    hasPendingApproval: false,
+    activeNotesCount: 0,
+  });
+
+  const byId = new Map(snap.nodes.map((n) => [n.id, n]));
+  assert.equal(snap.orchestratorMode, true);
+  assert.equal(byId.get('model')?.label, 'Üst Model');
+  const subNode = byId.get('subagent');
+  assert.ok(subNode);
+  assert.equal(subNode.wing, 'bottom');
+  assert.equal(subNode.status, 'running');
+  assert.equal(snap.subagentEdges?.length, 1);
+  assert.equal(snap.subagentEdges?.[0]?.targetNodeId, 'opensearch');
+  assert.equal(snap.subagentEdges?.[0]?.status, 'running');
+});

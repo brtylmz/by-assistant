@@ -1,4 +1,5 @@
 export type ApprovalMode = 'ask' | 'auto';
+export type AgentMode = 'single' | 'orchestrator';
 export type LlmProvider = 'litellm' | 'copilot';
 export type ToolRisk = 'read' | 'write';
 
@@ -41,6 +42,8 @@ export interface AppSettings {
   systemPrompt: string;
   approvalMode: ApprovalMode;
   activeModel: string;
+  agentMode?: AgentMode;
+  subagentModel?: string;
   autoLearn?: boolean;
 }
 
@@ -64,6 +67,9 @@ export interface ToolCallTrace {
   error?: string;
   startedAt: string;
   durationMs?: number;
+  parentToolCallId?: string;
+  actorModel?: string;
+  subagentRole?: string;
 }
 
 export interface AskUserPrompt {

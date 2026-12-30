@@ -15,6 +15,7 @@ import { summarizeToolCall } from '../workflowMap.js';
 
 interface ToolCallCardProps {
   toolCall: ToolCallTrace;
+  childToolCalls?: ToolCallTrace[];
 }
 
 const SERVER_BADGE_STYLES: Record<string, string> = {
@@ -31,6 +32,7 @@ const SERVER_BADGE_STYLES: Record<string, string> = {
   desktop: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
   copilot: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
   assistant: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  subagent: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
 };
 
 const STATUS_LEFT_BORDER: Record<ToolCallTrace['status'], string> = {
@@ -68,8 +70,12 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCardProps) {
+export const ToolCallCard = memo(function ToolCallCard({
+  toolCall,
+  childToolCalls = [],
+}: ToolCallCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const isSubagent = toolCall.serverId === 'subagent';
 
   const serverStyle =
     SERVER_BADGE_STYLES[toolCall.serverId] ??
@@ -121,17 +127,29 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
             {toolCall.serverId}
           </span>
           <code className="shrink-0 font-mono text-[11px] font-medium text-cx-text">
-            {toolCall.toolName}
+            {isSubagent && toolCall.subagentRole ? toolCall.subagentRole : toolCall.toolName}
           </code>
-          <span
-            className={`hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline ${
-              toolCall.risk === 'write'
-                ? 'bg-amber-500/10 text-amber-300'
-                : 'bg-cx-bg text-cx-text-muted'
-            }`}
-          >
-            {toolCall.risk === 'write' ? 'WRITE' : 'READ'}
-          </span>
+          {isSubagent && toolCall.actorModel && (
+            <span className="hidden shrink-0 rounded bg-violet-500/10 px-1.5 py-0.5 font-mono text-[10px] text-violet-200 sm:inline">
+              {toolCall.actorModel}
+            </span>
+          )}
+          {isSubagent && childToolCalls.length > 0 && (
+            <span className="shrink-0 rounded bg-cx-bg px-1.5 py-0.5 text-[10px] font-medium text-cx-text-muted">
+              {childToolCalls.length} araç
+            </span>
+          )}
+          {!isSubagent && (
+            <span
+              className={`hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline ${
+                toolCall.risk === 'write'
+                  ? 'bg-amber-500/10 text-amber-300'
+                  : 'bg-cx-bg text-cx-text-muted'
+              }`}
+            >
+              {toolCall.risk === 'write' ? 'WRITE' : 'READ'}
+            </span>
+          )}
           {summary && (
             <span className="hidden truncate text-[11px] text-cx-text-secondary md:inline">
               · {summary}
@@ -151,8 +169,71 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall }: ToolCallCar
         </div>
       </button>
 
+      {isSubagent && !expanded && toolCall.status === 'running' && childToolCalls.length > 0 && (
+        <div className="space-y-1 border-t border-cx-divider bg-cx-bg/60 px-3 py-2">
+          {childToolCalls.slice(-3).map((child) => (
+            <div
+              key={child.id}
+              className="flex items-center justify-between gap-2 text-[11px] text-cx-text-secondary"
+            >
+              <span className="truncate">
+                <span className="font-mono text-violet-300">{child.serverId}.{child.toolName}</span>{' '}
+                · {summarizeToolCall(child)}
+              </span>
+              {child.status === 'running' ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-400" />
+              ) : child.status === 'error' ? (
+                <XCircle className="h-3 w-3 shrink-0 text-rose-400" />
+              ) : (
+                <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {expanded && (
         <div className="space-y-2.5 border-t border-cx-divider bg-cx-bg/85 p-3">
+          {isSubagent && childToolCalls.length > 0 && (
+            <div>
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300/90">
+                Alt Ajan Araç Çağrıları ({childToolCalls.length})
+              </div>
+              <div className="space-y-1">
+                {childToolCalls.map((child) => (
+                  <div
+                    key={child.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-cx-divider bg-cx-surface/80 px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded bg-cx-bg px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
+                        {child.serverId}
+                      </span>
+                      <code className="shrink-0 font-mono text-cx-text">{child.toolName}</code>
+                      <span className="truncate text-cx-text-muted">{summarizeToolCall(child)}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {typeof child.durationMs === 'number' && (
+                        <span className="font-mono text-[10px] text-cx-text-muted">
+                          {child.durationMs < 1000
+                            ? `${child.durationMs}ms`
+                            : `${(child.durationMs / 1000).toFixed(1)}s`}
+                        </span>
+                      )}
+                      {child.status === 'running' ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+                      ) : child.status === 'error' ? (
+                        <XCircle className="h-3 w-3 text-rose-400" />
+                      ) : (
+                        <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div>
             <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-cx-text-muted">
               <span>Parametreler</span>

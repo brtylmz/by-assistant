@@ -1,4 +1,5 @@
 import type {
+  AgentMode,
   AppSettings,
   ApprovalMode,
   ChatMessage,
@@ -115,6 +116,8 @@ export function App() {
     systemPrompt: '',
     approvalMode: 'ask',
     activeModel: 'gpt-4o',
+    agentMode: 'single',
+    subagentModel: '',
   });
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([]);
   const [litellmConfigured, setLitellmConfigured] = useState(true);
@@ -654,6 +657,41 @@ export function App() {
     [refreshMcp, showToast],
   );
 
+  const handleChangeAgentMode = useCallback(
+    async (agentMode: AgentMode) => {
+      try {
+        const updated = await updateSettings({ agentMode });
+        setSettings(updated);
+        showToast(
+          agentMode === 'orchestrator'
+            ? 'Orkestratör modu etkinleştirildi.'
+            : 'Tek model moduna geçildi.',
+          'info',
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setGlobalError(msg);
+        showToast(msg, 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleChangeSubagentModel = useCallback(
+    async (subagentModel: string) => {
+      try {
+        const updated = await updateSettings({ subagentModel });
+        setSettings(updated);
+        showToast(`Alt model değiştirildi: ${subagentModel}`, 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setGlobalError(msg);
+        showToast(msg, 'error');
+      }
+    },
+    [showToast],
+  );
+
   const handleChangeApprovalMode = useCallback(
     async (approvalMode: ApprovalMode) => {
       try {
@@ -858,6 +896,8 @@ export function App() {
         <HeaderBar
           modelOptions={modelOptions}
           activeModel={settings.activeModel}
+          agentMode={settings.agentMode ?? 'single'}
+          subagentModel={settings.subagentModel ?? ''}
           litellmConfigured={litellmConfigured}
           copilotAvailable={copilotAvailable}
           approvalMode={settings.approvalMode}
@@ -870,6 +910,8 @@ export function App() {
           onChangeViewMode={setViewMode}
           onResetSinglePane={handleResetSinglePane}
           onChangeModel={handleChangeModel}
+          onChangeAgentMode={handleChangeAgentMode}
+          onChangeSubagentModel={handleChangeSubagentModel}
           onChangeApprovalMode={handleChangeApprovalMode}
         />
 
@@ -887,6 +929,8 @@ export function App() {
             servers={servers}
             activeProvider={activeProvider}
             activeModel={settings.activeModel}
+            agentMode={settings.agentMode ?? 'single'}
+            subagentModel={settings.subagentModel ?? ''}
             approvalMode={settings.approvalMode}
             activeNotesCount={activeNotesCount}
             onSelectConversation={(id) => {

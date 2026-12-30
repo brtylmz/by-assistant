@@ -1,7 +1,8 @@
-import type { ApprovalMode, ModelOption } from '@by-assistant/shared';
+import type { AgentMode, ApprovalMode, ModelOption } from '@by-assistant/shared';
 import {
   AlertTriangle,
   Cpu,
+  GitFork,
   LayoutGrid,
   Maximize2,
   MessageSquare,
@@ -18,6 +19,8 @@ import { memo } from 'react';
 interface HeaderBarProps {
   modelOptions: ModelOption[];
   activeModel: string;
+  agentMode?: AgentMode;
+  subagentModel?: string;
   litellmConfigured: boolean;
   copilotAvailable: boolean;
   approvalMode: ApprovalMode;
@@ -30,12 +33,16 @@ interface HeaderBarProps {
   onChangeViewMode: (mode: 'chat' | 'map') => void;
   onResetSinglePane?: () => void;
   onChangeModel: (model: string) => void;
+  onChangeAgentMode?: (mode: AgentMode) => void;
+  onChangeSubagentModel?: (model: string) => void;
   onChangeApprovalMode: (mode: ApprovalMode) => void;
 }
 
 export const HeaderBar = memo(function HeaderBar({
   modelOptions,
   activeModel,
+  agentMode = 'single',
+  subagentModel = '',
   litellmConfigured,
   copilotAvailable,
   approvalMode,
@@ -48,13 +55,18 @@ export const HeaderBar = memo(function HeaderBar({
   onChangeViewMode,
   onResetSinglePane,
   onChangeModel,
+  onChangeAgentMode,
+  onChangeSubagentModel,
   onChangeApprovalMode,
 }: HeaderBarProps) {
   const isCopilotActive = activeModel.toLowerCase().startsWith('copilot:');
+  const isOrchestrator = !isCopilotActive && agentMode === 'orchestrator';
   const litellmOpts = modelOptions.filter((m) => m.provider === 'litellm');
   const copilotOpts = modelOptions.filter((m) => m.provider === 'copilot');
 
   const hasActiveInList = modelOptions.some((m) => m.id === activeModel);
+  const effectiveSubagentModel = subagentModel.trim() || activeModel;
+  const hasSubInList = litellmOpts.some((m) => m.id === effectiveSubagentModel);
   const hasLiveActivity = activeToolCallsCount > 0 || runningRunsCount > 0;
 
   return (
@@ -129,20 +141,55 @@ export const HeaderBar = memo(function HeaderBar({
         </div>
       </div>
 
-      {/* Center group: Model selector + existing warning/status badges */}
-      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-start gap-2.5 lg:flex-nowrap lg:justify-center">
+      {/* Center group: Mode toggle + Model selector(s) + existing warning/status badges */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-start gap-2 lg:justify-center">
+        {!isCopilotActive && onChangeAgentMode && (
+          <div
+            className="inline-flex h-9 shrink-0 items-center rounded-[10px] border border-cx-divider bg-cx-bg p-0.5 max-md:h-10"
+            role="group"
+            aria-label="Ajan çalışma modu"
+            title="Tek model modunda tüm işlemleri seçili model yürütür. Orkestratör modunda üst model, araştırma görevlerini paralel alt ajanlarla alt modele devredebilir."
+          >
+            <button
+              type="button"
+              onClick={() => onChangeAgentMode('single')}
+              className={`inline-flex h-8 items-center gap-1 rounded-[7px] border px-2 text-[12px] font-medium transition-colors duration-150 max-md:h-9 ${
+                agentMode === 'single'
+                  ? 'border-cx-border/80 bg-cx-surface text-cx-text'
+                  : 'border-transparent text-cx-text-muted hover:text-cx-text'
+              }`}
+            >
+              <span>Tek</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeAgentMode('orchestrator')}
+              className={`inline-flex h-8 items-center gap-1 rounded-[7px] border px-2 text-[12px] font-medium transition-colors duration-150 max-md:h-9 ${
+                agentMode === 'orchestrator'
+                  ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
+                  : 'border-transparent text-cx-text-muted hover:text-cx-text'
+              }`}
+            >
+              <GitFork className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Orkestratör</span>
+            </button>
+          </div>
+        )}
+
         <div className="flex h-9 max-w-full items-center gap-2 rounded-lg border border-cx-border bg-cx-surface px-2.5 transition-colors duration-150 focus-within:border-cx-accent/60 max-md:h-10">
           {isCopilotActive ? (
             <Sparkles className="h-4 w-4 shrink-0 text-sky-400" />
           ) : (
             <Cpu className="h-4 w-4 shrink-0 text-cx-accent" />
           )}
-          <span className="hidden text-[13px] text-cx-text-muted sm:inline">Model:</span>
+          <span className="hidden text-[12px] text-cx-text-muted sm:inline">
+            {isOrchestrator ? 'Üst:' : 'Model:'}
+          </span>
           <select
             value={activeModel}
             onChange={(e) => onChangeModel(e.target.value)}
-            aria-label="Aktif model"
-            className="max-w-[180px] truncate bg-transparent text-[13px] font-medium text-cx-text outline-none sm:max-w-[220px]"
+            aria-label={isOrchestrator ? 'Üst (orkestratör) model' : 'Aktif model'}
+            className={`${isOrchestrator ? 'max-w-[140px] sm:max-w-[165px]' : 'max-w-[180px] sm:max-w-[220px]'} truncate bg-transparent text-[13px] font-medium text-cx-text outline-none`}
           >
             {!hasActiveInList && activeModel && (
               <option value={activeModel} className="bg-[#1C1C1F] text-[#ECECEE]">
@@ -169,6 +216,34 @@ export const HeaderBar = memo(function HeaderBar({
             )}
           </select>
         </div>
+
+        {isOrchestrator && onChangeSubagentModel && (
+          <div className="flex h-9 max-w-full items-center gap-2 rounded-lg border border-violet-500/35 bg-cx-surface px-2.5 transition-colors duration-150 focus-within:border-violet-400/70 max-md:h-10">
+            <GitFork className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+            <span className="hidden text-[12px] text-violet-300 sm:inline">Alt:</span>
+            <select
+              value={effectiveSubagentModel}
+              onChange={(e) => onChangeSubagentModel(e.target.value)}
+              aria-label="Alt (subagent) model"
+              className="max-w-[140px] truncate bg-transparent text-[13px] font-medium text-cx-text outline-none sm:max-w-[165px]"
+            >
+              {!hasSubInList && effectiveSubagentModel && (
+                <option value={effectiveSubagentModel} className="bg-[#1C1C1F] text-[#ECECEE]">
+                  {effectiveSubagentModel}
+                </option>
+              )}
+              {litellmOpts.length > 0 && (
+                <optgroup label="LiteLLM (Alt Ajan Modeli)" className="bg-[#1C1C1F] text-[#A1A1AA]">
+                  {litellmOpts.map((m) => (
+                    <option key={m.id} value={m.id} className="bg-[#1C1C1F] text-[#ECECEE]">
+                      {m.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
+        )}
 
         {isCopilotActive ? (
           <div className="hidden h-9 items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 text-[12px] text-sky-200 xl:flex">

@@ -1,4 +1,5 @@
 import type {
+  AgentMode,
   ApprovalMode,
   ChatMessage,
   ConversationSummary,
@@ -23,6 +24,7 @@ import {
   FileCode2,
   FolderOpen,
   GitBranch,
+  GitFork,
   Globe,
   Info,
   LayoutDashboard,
@@ -77,6 +79,8 @@ interface AgentWorkflowMapProps {
   servers: McpServerInfo[];
   activeProvider: LlmProvider;
   activeModel: string;
+  agentMode?: AgentMode;
+  subagentModel?: string;
   approvalMode: ApprovalMode;
   activeNotesCount: number;
   onSelectConversation: (id: string) => void;
@@ -114,6 +118,7 @@ const NODE_ICON_META: Record<
   memory: { icon: Brain, accentText: 'text-amber-300', accentBg: 'bg-amber-500/15' },
   model: { icon: Cpu, accentText: 'text-cyan-300', accentBg: 'bg-cyan-500/15' },
   guard: { icon: ShieldCheck, accentText: 'text-emerald-300', accentBg: 'bg-emerald-500/15' },
+  subagent: { icon: GitFork, accentText: 'text-violet-300', accentBg: 'bg-violet-500/15' },
 };
 
 function getNodeIconMeta(id: string) {
@@ -292,6 +297,8 @@ export function AgentWorkflowMap({
   servers,
   activeProvider,
   activeModel,
+  agentMode = 'single',
+  subagentModel = '',
   approvalMode,
   activeNotesCount,
   onSelectConversation,
@@ -395,6 +402,8 @@ export function AgentWorkflowMap({
         calls: displayedCalls,
         activeProvider,
         activeModel,
+        agentMode,
+        subagentModel,
         approvalMode,
         isBusy: isBusy || (demoActive && replayIndex !== null),
         isStreamingText,
@@ -407,6 +416,8 @@ export function AgentWorkflowMap({
       displayedCalls,
       activeProvider,
       activeModel,
+      agentMode,
+      subagentModel,
       approvalMode,
       isBusy,
       demoActive,
@@ -625,6 +636,15 @@ export function AgentWorkflowMap({
               Tüm Sohbet
             </button>
           </div>
+
+          {snapshot.orchestratorMode && activeProvider === 'litellm' && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200">
+              <GitFork className="h-3.5 w-3.5 text-violet-300" />
+              <span>
+                Orkestratör · {activeModel} → {subagentModel.trim() || activeModel}
+              </span>
+            </span>
+          )}
 
           {realCalls.length > 0 && !demoActive ? (
             <button
@@ -969,6 +989,48 @@ export function AgentWorkflowMap({
                   </g>
                 );
               })}
+
+              {/* Subagent -> MCP delegated read edges */}
+              {(snapshot.subagentEdges ?? []).map((edge) => {
+                const isRunning = edge.status === 'running';
+                const isError = edge.status === 'error';
+                const strokeColor = isRunning
+                  ? '#a78bfa'
+                  : isError
+                    ? '#f43f5e'
+                    : '#8b5cf6';
+                return (
+                  <g key={edge.id} style={{ opacity: isRunning ? 0.95 : 0.65 }}>
+                    <path
+                      d={edge.curvePath}
+                      fill="none"
+                      stroke={strokeColor}
+                      strokeWidth={isRunning ? 2.6 : 1.75}
+                      strokeDasharray={isRunning ? undefined : '5 5'}
+                      strokeLinecap="round"
+                    />
+                    {isRunning && (
+                      <>
+                        <path
+                          d={edge.curvePath}
+                          fill="none"
+                          stroke="#ddd6fe"
+                          strokeWidth={1.8}
+                          strokeLinecap="round"
+                          className="animate-map-flow"
+                        />
+                        <circle r={3.6} fill="#ede9fe">
+                          <animateMotion
+                            dur="1.2s"
+                            repeatCount="indefinite"
+                            path={edge.curvePath}
+                          />
+                        </circle>
+                      </>
+                    )}
+                  </g>
+                );
+              })}
             </svg>
 
             {/* Floating Path Operation Summary Pills */}
@@ -1080,11 +1142,20 @@ export function AgentWorkflowMap({
                 </div>
 
                 <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">
-                  {activeProvider === 'copilot' ? 'COPILOT AGENT' : 'LLM AGENT'}
+                  {activeProvider === 'copilot'
+                    ? 'COPILOT AGENT'
+                    : snapshot.orchestratorMode
+                      ? 'ORKESTRATÖR'
+                      : 'LLM AGENT'}
                 </span>
                 <span className="mt-0.5 max-w-[146px] truncate text-xs font-semibold text-white">
                   {activeModel.replace(/^copilot:/i, '') || 'Varsayılan Model'}
                 </span>
+                {snapshot.orchestratorMode && activeProvider === 'litellm' && (
+                  <span className="mt-0.5 max-w-[148px] truncate rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-medium text-violet-200">
+                    Alt: {subagentModel.trim() || activeModel}
+                  </span>
+                )}
                 <span
                   className={`mt-1.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${phase.pillClass}`}
                 >
@@ -1108,7 +1179,9 @@ export function AgentWorkflowMap({
                   ? 'right-[-5px] top-1/2 -translate-y-1/2'
                   : node.wing === 'right'
                     ? 'left-[-5px] top-1/2 -translate-y-1/2'
-                    : 'bottom-[-5px] left-1/2 -translate-x-1/2';
+                    : node.wing === 'bottom'
+                      ? 'top-[-5px] left-1/2 -translate-x-1/2'
+                      : 'bottom-[-5px] left-1/2 -translate-x-1/2';
 
               return (
                 <button
@@ -1367,7 +1440,7 @@ export function AgentWorkflowMap({
                             >
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     <code className="truncate font-mono text-[11px] font-semibold text-cyan-300">
                                       {tc.toolName}
                                     </code>
@@ -1380,6 +1453,16 @@ export function AgentWorkflowMap({
                                     >
                                       {tc.risk}
                                     </span>
+                                    {tc.subagentRole && (
+                                      <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-medium text-violet-200">
+                                        {tc.subagentRole}
+                                      </span>
+                                    )}
+                                    {tc.actorModel && (
+                                      <span className="truncate rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300">
+                                        {tc.actorModel}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="mt-0.5 text-[11px] text-zinc-300">
                                     {summarizeToolCall(tc)}

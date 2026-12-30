@@ -2057,3 +2057,166 @@ test('parseLiteLLMStream separates reasoning_content and chunk-fragmented <think
   assert.equal(res3.thinking, '');
   assert.equal(fbText.join(''), 'Tek başına çıktı');
 });
+
+test('AgentOrchestrator runs parallel read-only subagents with subagentModel in orchestrator mode and hides delegate tool in single mode', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'by-assistant-orch-mode-'));
+  const observedRequests: Array<{ model: string; hasDelegate: boolean; tools: string[] }> = [];
+
+  const mockServer = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const ch of req) chunks.push(ch as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+      model: string;
+      messages: Array<{ role: string; content?: string | null; tool_calls?: unknown[] }>;
+      tools?: Array<{ function: { name: string } }>;
+    };
+    const toolNames = (body.tools ?? []).map((t) => t.function.name);
+    observedRequests.push({
+      model: body.model,
+      hasDelegate: toolNames.includes('assistant__delegate_task'),
+      tools: toolNames,
+    });
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+
+    if (body.model === 'upper-model') {
+      const hasToolResp = body.messages.some((m) => m.role === 'tool');
+      if (!hasToolResp && toolNames.includes('assistant__delegate_task')) {
+        const chunk = {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'sub_call_1',
+                    function: {
+                      name: 'assistant__delegate_task',
+                      arguments: JSON.stringify({ role: 'Not Ajanı A', task: 'Alpha notunu bul' }),
+                    },
+                  },
+                  {
+                    index: 1,
+                    id: 'sub_call_2',
+                    function: {
+                      name: 'assistant__delegate_task',
+                      arguments: JSON.stringify({ role: 'Not Ajanı B', task: 'Beta notunu bul' }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        };
+        res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+        return;
+      }
+      const finalChunk = {
+        choices: [{ delta: { content: 'Sentez tamamlandı.' }, finish_reason: 'stop' }],
+      };
+      res.end(`data: ${JSON.stringify(finalChunk)}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+
+    // Subagent on lower-model
+    const hasSubToolResp = body.messages.some((m) => m.role === 'tool');
+    if (!hasSubToolResp) {
+      const subCall = {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'read_1',
+                  function: {
+                    name: 'assistant__search_notes',
+                    arguments: JSON.stringify({ query: 'Alpha' }),
+                  },
+                },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      };
+      res.end(`data: ${JSON.stringify(subCall)}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    const subDone = {
+      choices: [{ delta: { content: 'Alt ajan özeti hazır.' }, finish_reason: 'stop' }],
+    };
+    res.end(`data: ${JSON.stringify(subDone)}\n\ndata: [DONE]\n\n`);
+  });
+
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const port = (mockServer.address() as { port: number }).port;
+  const prevBase = process.env.LITELLM_BASE_URL;
+  const prevKey = process.env.LITELLM_API_KEY;
+  process.env.LITELLM_BASE_URL = `http://127.0.0.1:${port}/v1`;
+  process.env.LITELLM_API_KEY = 'test-key';
+
+  try {
+    const store = new DataStore(tmpDir, 'upper-model');
+    await store.init();
+    const mcpManager = new McpManager();
+    const approvalManager = new ApprovalManager();
+    const orchestrator = new AgentOrchestrator(store, mcpManager, approvalManager);
+
+    const conv = await store.createConversation('Orch Test');
+
+    // 1) Single mode: delegate tool must NOT be exposed
+    await orchestrator.runChatTurn({
+      conversationId: conv.id,
+      userMessage: 'Merhaba',
+      model: 'upper-model',
+      emit: () => {},
+    });
+    assert.equal(observedRequests[0]?.hasDelegate, false);
+
+    // 2) Orchestrator mode: upper-model delegates to two lower-model subagents
+    observedRequests.length = 0;
+    const saved = await store.updateSettings({
+      agentMode: 'orchestrator',
+      subagentModel: 'lower-model',
+    });
+    assert.equal(saved.agentMode, 'orchestrator');
+    assert.equal(saved.subagentModel, 'lower-model');
+
+    const events: ChatStreamEvent[] = [];
+    await orchestrator.runChatTurn({
+      conversationId: conv.id,
+      userMessage: 'Paralel araştır',
+      model: 'upper-model',
+      emit: (e) => events.push(e),
+    });
+
+    assert.equal(observedRequests[0]?.model, 'upper-model');
+    assert.equal(observedRequests[0]?.hasDelegate, true);
+    const subReqs = observedRequests.filter((r) => r.model === 'lower-model');
+    assert.ok(subReqs.length >= 2);
+    assert.equal(
+      subReqs.every((r) => !r.hasDelegate && !r.tools.includes('assistant__save_note')),
+      true,
+    );
+
+    const doneEvent = events.find((e) => e.type === 'done');
+    assert.ok(doneEvent && doneEvent.type === 'done');
+    assert.equal(doneEvent.message.content, 'Sentez tamamlandı.');
+    const subTraces = (doneEvent.message.toolCalls ?? []).filter((tc) => tc.serverId === 'subagent');
+    const childTraces = (doneEvent.message.toolCalls ?? []).filter((tc) =>
+      Boolean(tc.parentToolCallId),
+    );
+    assert.equal(subTraces.length, 2);
+    assert.equal(subTraces[0]?.actorModel, 'lower-model');
+    assert.ok(childTraces.length >= 2);
+  } finally {
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    if (prevBase === undefined) delete process.env.LITELLM_BASE_URL;
+    else process.env.LITELLM_BASE_URL = prevBase;
+    if (prevKey === undefined) delete process.env.LITELLM_API_KEY;
+    else process.env.LITELLM_API_KEY = prevKey;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

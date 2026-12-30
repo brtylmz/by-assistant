@@ -164,6 +164,8 @@ export class DataStore {
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         approvalMode: 'ask',
         activeModel: defaultModel,
+        agentMode: 'single',
+        subagentModel: '',
         autoLearn: true,
       },
       disabledMcpServers: [],
@@ -199,6 +201,11 @@ export class DataStore {
             this.config.activeModelCustomized && parsed.settings.activeModel
               ? parsed.settings.activeModel
               : this.config.settings.activeModel,
+          agentMode: parsed.settings.agentMode === 'orchestrator' ? 'orchestrator' : 'single',
+          subagentModel:
+            typeof parsed.settings.subagentModel === 'string'
+              ? parsed.settings.subagentModel.trim()
+              : '',
           autoLearn: parsed.settings.autoLearn !== false,
         };
       }
@@ -363,6 +370,16 @@ export class DataStore {
         typeof patch.activeModel === 'string' && patch.activeModel.trim()
           ? patch.activeModel.trim()
           : this.config.settings.activeModel,
+      agentMode:
+        patch.agentMode === 'single' || patch.agentMode === 'orchestrator'
+          ? patch.agentMode
+          : this.config.settings.agentMode === 'orchestrator'
+            ? 'orchestrator'
+            : 'single',
+      subagentModel:
+        typeof patch.subagentModel === 'string'
+          ? patch.subagentModel.trim()
+          : this.config.settings.subagentModel ?? '',
       autoLearn:
         typeof patch.autoLearn === 'boolean'
           ? patch.autoLearn

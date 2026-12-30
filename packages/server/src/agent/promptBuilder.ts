@@ -273,5 +273,19 @@ Kendi Kendini Geliştiren Kalıcı Hafıza (Otomatik Not Alma):
 
   sections.push(`<MCP_STATUS>\n${serverSummary}\n</MCP_STATUS>`);
 
+  if (
+    settings.agentMode === 'orchestrator' &&
+    !settings.activeModel.toLowerCase().startsWith('copilot:')
+  ) {
+    const subModel = settings.subagentModel?.trim() || settings.activeModel;
+    sections.push(`<ORCHESTRATOR_MODE>
+Aktif çalışma modu: Orkestratör (Üst Model: \`${settings.activeModel}\`, Alt Model: \`${subModel}\`).
+- Tek adımlı ve basit sorgularda araçları doğrudan kendin çağırabilirsin (gereksiz devretme yapma).
+- Birden fazla servis/dosya/log kaynağını kapsamlı ve çok adımlı araştırmak gerektiğinde \`assistant__delegate_task\` aracını aynı turda **paralel** çağırarak bağımsız salt okunur alt görevleri alt modele devret.
+- Her \`assistant__delegate_task\` çağrısına net bir \`role\`, açık bir \`task\` ve mümkünse daraltılmış \`servers\` listesi ver (alt ajanlar yalnızca okuma araçlarına sahiptir).
+- Alt ajanlardan dönen özet bulguları sentezle; yazma/değiştirme işlemlerini ve kullanıcıyla doğrudan iletişimi her zaman kendin yürüt.
+</ORCHESTRATOR_MODE>`);
+  }
+
   return sections.join('\n\n');
 }

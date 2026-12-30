@@ -9,6 +9,8 @@ const UpdateSettingsSchema = z.object({
   systemPrompt: z.string().optional(),
   approvalMode: z.enum(['ask', 'auto']).optional(),
   activeModel: z.string().optional(),
+  agentMode: z.enum(['single', 'orchestrator']).optional(),
+  subagentModel: z.string().optional(),
   autoLearn: z.boolean().optional(),
   resetSystemPrompt: z.boolean().optional(),
 });

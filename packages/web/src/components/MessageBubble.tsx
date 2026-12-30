@@ -266,6 +266,14 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   const runningTool = toolCalls.find((tc) => tc.status === 'running') ?? null;
+  const topLevelToolCalls = toolCalls.filter((tc) => !tc.parentToolCallId);
+  const childCallsByParent = new Map<string, ToolCallTrace[]>();
+  for (const tc of toolCalls) {
+    if (!tc.parentToolCallId) continue;
+    const list = childCallsByParent.get(tc.parentToolCallId) ?? [];
+    list.push(tc);
+    childCallsByParent.set(tc.parentToolCallId, list);
+  }
   const thinkingText = (message.thinking ?? '').trim();
   const isActivelyThinking = Boolean(
     isStreaming && !message.content && thinkingText && !runningTool,
@@ -383,8 +391,12 @@ export const MessageBubble = memo(function MessageBubble({
 
             {effectiveToolsExpanded && (
               <div className="space-y-1.5">
-                {toolCalls.map((tc) => (
-                  <ToolCallCard key={tc.id} toolCall={tc} />
+                {topLevelToolCalls.map((tc) => (
+                  <ToolCallCard
+                    key={tc.id}
+                    toolCall={tc}
+                    childToolCalls={childCallsByParent.get(tc.id)}
+                  />
                 ))}
               </div>
             )}

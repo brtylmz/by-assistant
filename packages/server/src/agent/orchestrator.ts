@@ -132,6 +132,35 @@ const VIRTUAL_TOOLS: OpenAIToolSchema[] = [
   },
 ];
 
+const DELEGATE_TASK_TOOL: OpenAIToolSchema = {
+  type: 'function',
+  function: {
+    name: 'assistant__delegate_task',
+    description:
+      'Bağımsız ve çok adımlı salt okunur araştırma görevlerini alt modele (subagent) devreder. Aynı turda birden fazla kez çağrılarak paralel çalıştırılabilir. Yazma işlemleri yapamaz.',
+    parameters: {
+      type: 'object',
+      properties: {
+        role: {
+          type: 'string',
+          description: 'Alt ajanın kısa rol adı (örn: "Log Araştırmacısı", "Kod İnceleyici")',
+        },
+        task: {
+          type: 'string',
+          description: 'Alt ajanın kendi başına tamamlayacağı açık, kapsamlı okuma/analiz görevi',
+        },
+        servers: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'İsteğe bağlı olarak alt ajanın kullanacağı MCP sunucu ID listesi (örn: ["opensearch", "gitlab"])',
+        },
+      },
+      required: ['role', 'task'],
+    },
+  },
+};
+
 function safeParseJson(raw: string): Record<string, unknown> {
   if (!raw.trim()) return {};
   try {
@@ -270,12 +299,15 @@ export class AgentOrchestrator {
     return true;
   }
 
-  private buildToolSchemas(serversInfo: McpServerInfo[]): OpenAIToolSchema[] {
+  private buildToolSchemas(
+    serversInfo: McpServerInfo[],
+    includeDelegateTool = false,
+  ): OpenAIToolSchema[] {
     const readyServerIds = serversInfo
       .filter((s) => s.enabled && s.availableForActiveProvider && s.status === 'connected')
       .map((s) => s.id)
       .sort();
-    const cacheKey = `${this.mcpManager.getToolVersion()}:${readyServerIds.join(',')}`;
+    const cacheKey = `${this.mcpManager.getToolVersion()}:${includeDelegateTool ? 'orch' : 'single'}:${readyServerIds.join(',')}`;
     if (this.cachedToolSchemasKey === cacheKey) {
       return this.cachedToolSchemas;
     }
@@ -292,14 +324,284 @@ export class AgentOrchestrator {
           parameters: t.inputSchema,
         },
       }));
-    const schemas = [...VIRTUAL_TOOLS, ...mcpTools];
+    const schemas = [
+      ...VIRTUAL_TOOLS,
+      ...(includeDelegateTool ? [DELEGATE_TASK_TOOL] : []),
+      ...mcpTools,
+    ];
     this.cachedToolSchemasKey = cacheKey;
     this.cachedToolSchemas = schemas;
     return schemas;
   }
 
+  private buildSubagentReadOnlyToolSchemas(
+    serversInfo: McpServerInfo[],
+    allowedServerIds?: string[],
+  ): OpenAIToolSchema[] {
+    const readySet = new Set(
+      serversInfo
+        .filter((s) => s.enabled && s.availableForActiveProvider && s.status === 'connected')
+        .map((s) => s.id),
+    );
+    const filterSet =
+      allowedServerIds && allowedServerIds.length > 0
+        ? new Set(allowedServerIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
+        : null;
+
+    const searchNotesTool = VIRTUAL_TOOLS.find(
+      (t) => t.function.name === 'assistant__search_notes',
+    );
+    const readTools: OpenAIToolSchema[] = this.mcpManager
+      .getAllTools()
+      .filter(
+        (t) =>
+          t.risk === 'read' &&
+          readySet.has(t.serverId) &&
+          (!filterSet || filterSet.has(t.serverId.toLowerCase())),
+      )
+      .map((t) => ({
+        type: 'function',
+        function: {
+          name: t.fullName,
+          description: `[${t.serverLabel}] ${t.description}`,
+          parameters: t.inputSchema,
+        },
+      }));
+
+    return [...(searchNotesTool ? [searchNotesTool] : []), ...readTools];
+  }
+
+  private async runSubagentTask(params: {
+    parentToolCallId: string;
+    role: string;
+    task: string;
+    allowedServerIds?: string[];
+    subagentModel: string;
+    serversInfo: McpServerInfo[];
+    signal: AbortSignal;
+    emit: (event: ChatStreamEvent) => void;
+    toolCallsTrace: ToolCallTrace[];
+  }): Promise<string> {
+    const {
+      parentToolCallId,
+      role,
+      task,
+      allowedServerIds,
+      subagentModel,
+      serversInfo,
+      signal,
+      emit,
+      toolCallsTrace,
+    } = params;
+
+    const subTools = this.buildSubagentReadOnlyToolSchemas(serversInfo, allowedServerIds);
+    const subSystemPrompt = `Sen ana orkestratör ajanın görevlendirdiği salt okunur bir alt ajansın.
+Rolün: ${role}
+Kurallar:
+- Yalnızca elindeki okuma araçlarını kullan; veri uydurma.
+- İşin bittiğinde ana orkestratör için kısa, doğrulanmış ve madde işaretli bir özet döndür (maks. 20 satır).
+- Ham büyük log/JSON dökümleri yerine yalnızca önemli bulguları, dosya yollarını, hata mesajlarını ve sayıları paylaş.`;
+
+    const subMessages: OpenAIChatMessage[] = [
+      { role: 'system', content: subSystemPrompt },
+      { role: 'user', content: task },
+    ];
+
+    const maxSubIterations = 6;
+    let lastContent = '';
+    const collectedSnippets: string[] = [];
+
+    for (let step = 0; step < maxSubIterations; step += 1) {
+      if (signal.aborted) {
+        throw new Error('Alt ajan işlemi kullanıcı tarafından durduruldu.');
+      }
+
+      const stepMessages =
+        step >= 1 ? compactToolMessagesForIteration(subMessages, 3, 2_500) : subMessages;
+
+      const res = await callLiteLLMChatStream({
+        model: subagentModel,
+        messages: stepMessages,
+        tools: subTools,
+        signal,
+      });
+
+      if (res.content.trim()) {
+        lastContent = res.content.trim();
+      }
+
+      if (res.toolCalls.length === 0) {
+        return lastContent || collectedSnippets.join('\n') || 'Alt ajan çıktı üretmedi.';
+      }
+
+      subMessages.push({
+        role: 'assistant',
+        content: res.content || null,
+        tool_calls: res.toolCalls,
+      });
+
+      const execResults = await Promise.all(
+        res.toolCalls.map(async (subTc) => {
+          const fullName = subTc.function.name;
+          const subArgs = safeParseJson(subTc.function.arguments);
+          const startedAtMs = Date.now();
+          const startedAt = new Date(startedAtMs).toISOString();
+          const childId = `${parentToolCallId}::${subTc.id || crypto.randomUUID()}`;
+
+          if (fullName === 'assistant__search_notes') {
+            const trace: ToolCallTrace = {
+              id: childId,
+              serverId: 'assistant',
+              serverLabel: 'Asistan Hafıza',
+              toolName: 'search_notes',
+              risk: 'read',
+              args: subArgs,
+              status: 'running',
+              startedAt,
+              parentToolCallId,
+              actorModel: subagentModel,
+              subagentRole: role,
+            };
+            toolCallsTrace.push(trace);
+            emit({ type: 'tool_start', toolCall: trace });
+
+            const notes = this.dataStore.searchNotes({
+              category:
+                typeof subArgs.category === 'string'
+                  ? (subArgs.category as NoteCategory)
+                  : undefined,
+              query: typeof subArgs.query === 'string' ? subArgs.query : undefined,
+              tags: Array.isArray(subArgs.tags) ? subArgs.tags.map((t) => String(t)) : undefined,
+            });
+            const resultText = JSON.stringify({ count: notes.length, notes });
+            trace.status = 'completed';
+            trace.result = resultText;
+            trace.durationMs = Date.now() - startedAtMs;
+            emit({
+              type: 'tool_result',
+              toolCallId: trace.id,
+              status: 'completed',
+              result: resultText,
+              durationMs: trace.durationMs,
+            });
+            collectedSnippets.push(`- search_notes: ${notes.length} not bulundu.`);
+            return { toolCallId: subTc.id, content: resultText };
+          }
+
+          const regTool = this.mcpManager.getTool(fullName);
+          if (!regTool || regTool.risk !== 'read') {
+            const deniedMsg = `Alt ajan yalnızca salt okunur araçları kullanabilir: ${fullName}`;
+            const splitIdx = fullName.indexOf('__');
+            const trace: ToolCallTrace = {
+              id: childId,
+              serverId: regTool?.serverId ?? (splitIdx > 0 ? fullName.slice(0, splitIdx) : 'mcp'),
+              serverLabel: regTool?.serverLabel ?? 'MCP',
+              toolName: regTool?.toolName ?? (splitIdx > 0 ? fullName.slice(splitIdx + 2) : fullName),
+              risk: regTool?.risk ?? 'write',
+              args: subArgs,
+              status: 'error',
+              error: deniedMsg,
+              startedAt,
+              durationMs: Date.now() - startedAtMs,
+              parentToolCallId,
+              actorModel: subagentModel,
+              subagentRole: role,
+            };
+            const durationMs = Date.now() - startedAtMs;
+            trace.durationMs = durationMs;
+            toolCallsTrace.push(trace);
+            emit({ type: 'tool_start', toolCall: trace });
+            emit({
+              type: 'tool_result',
+              toolCallId: trace.id,
+              status: 'error',
+              error: deniedMsg,
+              durationMs,
+            });
+            return { toolCallId: subTc.id, content: deniedMsg };
+          }
+
+          const trace: ToolCallTrace = {
+            id: childId,
+            serverId: regTool.serverId,
+            serverLabel: regTool.serverLabel,
+            toolName: regTool.toolName,
+            risk: 'read',
+            args: subArgs,
+            status: 'running',
+            startedAt,
+            parentToolCallId,
+            actorModel: subagentModel,
+            subagentRole: role,
+          };
+          toolCallsTrace.push(trace);
+          emit({ type: 'tool_start', toolCall: trace });
+
+          try {
+            const toolOut = await this.mcpManager.callTool(fullName, subArgs, { signal });
+            const boundedText = truncateToolOutput(toolOut.text);
+            trace.durationMs = Date.now() - startedAtMs;
+            if (toolOut.isError) {
+              trace.status = 'error';
+              trace.error = boundedText;
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: 'error',
+                error: boundedText,
+                durationMs: trace.durationMs,
+              });
+            } else {
+              trace.status = 'completed';
+              trace.result = boundedText;
+              emit({
+                type: 'tool_result',
+                toolCallId: trace.id,
+                status: 'completed',
+                result: boundedText,
+                durationMs: trace.durationMs,
+              });
+              collectedSnippets.push(
+                `- ${regTool.serverId}.${regTool.toolName}: ${boundedText.slice(0, 300).replace(/\s+/g, ' ')}`,
+              );
+            }
+            return { toolCallId: subTc.id, content: boundedText };
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            trace.status = 'error';
+            trace.error = errMsg;
+            trace.durationMs = Date.now() - startedAtMs;
+            emit({
+              type: 'tool_result',
+              toolCallId: trace.id,
+              status: 'error',
+              error: errMsg,
+              durationMs: trace.durationMs,
+            });
+            return { toolCallId: subTc.id, content: `Araç çalıştırma hatası: ${errMsg}` };
+          }
+        }),
+      );
+
+      for (const er of execResults) {
+        subMessages.push({
+          role: 'tool',
+          tool_call_id: er.toolCallId,
+          content: er.content,
+        });
+      }
+    }
+
+    return (
+      lastContent ||
+      `Alt ajan adım sınırına (${maxSubIterations}) ulaştı. Toplanan özetler:\n${collectedSnippets.join('\n')}`
+    );
+  }
+
   private isParallelSafeReadTool(fullName: string): boolean {
-    if (fullName === 'assistant__search_notes') return true;
+    if (fullName === 'assistant__search_notes' || fullName === 'assistant__delegate_task') {
+      return true;
+    }
     const regTool = this.mcpManager.getTool(fullName);
     return Boolean(regTool && regTool.risk === 'read');
   }
@@ -520,7 +822,14 @@ export class AgentOrchestrator {
           ...historyMessages,
         ];
 
-        const tools = this.buildToolSchemas(serversInfo);
+        const isOrchestratorMode = settings.agentMode === 'orchestrator' && provider === 'litellm';
+        const configuredSubModel = (settings.subagentModel ?? '').trim();
+        const effectiveSubagentModel =
+          configuredSubModel && !configuredSubModel.toLowerCase().startsWith('copilot:')
+            ? configuredSubModel
+            : resolvedModel;
+
+        const tools = this.buildToolSchemas(serversInfo, isOrchestratorMode);
         const maxIterations = runtimeCfg.maxIterations;
         let reachedIterationLimit = false;
 
@@ -601,6 +910,24 @@ export class AgentOrchestrator {
                 const startedAtMs = Date.now();
                 const startedAt = new Date(startedAtMs).toISOString();
 
+                if (fullName === 'assistant__delegate_task') {
+                  const role = String(args.role ?? 'Alt Ajan').trim() || 'Alt Ajan';
+                  const trace: ToolCallTrace = {
+                    id: tc.id,
+                    serverId: 'subagent',
+                    serverLabel: 'Alt Ajan',
+                    toolName: 'delegate_task',
+                    risk: 'read',
+                    args,
+                    status: 'running',
+                    startedAt,
+                    actorModel: effectiveSubagentModel,
+                    subagentRole: role,
+                  };
+                  emit({ type: 'tool_start', toolCall: trace });
+                  return { tc, fullName, args, startedAtMs, trace };
+                }
+
                 if (fullName === 'assistant__search_notes') {
                   const trace: ToolCallTrace = {
                     id: tc.id,
@@ -634,6 +961,55 @@ export class AgentOrchestrator {
               const settled = await Promise.all(
                 prepared.map(async (item) => {
                   const { tc, fullName, args, startedAtMs, trace } = item;
+                  if (fullName === 'assistant__delegate_task') {
+                    const role = String(args.role ?? 'Alt Ajan').trim() || 'Alt Ajan';
+                    const taskText = String(args.task ?? '').trim();
+                    const allowedServers = Array.isArray(args.servers)
+                      ? args.servers.map((s) => String(s))
+                      : undefined;
+                    try {
+                      const summary = await this.runSubagentTask({
+                        parentToolCallId: trace.id,
+                        role,
+                        task: taskText,
+                        allowedServerIds: allowedServers,
+                        subagentModel: effectiveSubagentModel,
+                        serversInfo,
+                        signal: abortController.signal,
+                        emit,
+                        toolCallsTrace,
+                      });
+                      trace.status = 'completed';
+                      trace.result = summary;
+                      trace.durationMs = Date.now() - startedAtMs;
+                      emit({
+                        type: 'tool_result',
+                        toolCallId: trace.id,
+                        status: 'completed',
+                        result: summary,
+                        durationMs: trace.durationMs,
+                      });
+                      return { trace, toolCallId: tc.id, content: summary };
+                    } catch (err) {
+                      const errMsg = err instanceof Error ? err.message : String(err);
+                      trace.status = 'error';
+                      trace.error = errMsg;
+                      trace.durationMs = Date.now() - startedAtMs;
+                      emit({
+                        type: 'tool_result',
+                        toolCallId: trace.id,
+                        status: 'error',
+                        error: errMsg,
+                        durationMs: trace.durationMs,
+                      });
+                      return {
+                        trace,
+                        toolCallId: tc.id,
+                        content: `Alt ajan hatası (${role}): ${errMsg}`,
+                      };
+                    }
+                  }
+
                   if (fullName === 'assistant__search_notes') {
                     const notes = this.dataStore.searchNotes({
                       category:
@@ -760,6 +1136,71 @@ export class AgentOrchestrator {
               emit({ type: 'ask_user', prompt });
               shouldPauseForUser = true;
               break;
+            }
+
+            if (fullName === 'assistant__delegate_task') {
+              const role = String(args.role ?? 'Alt Ajan').trim() || 'Alt Ajan';
+              const taskText = String(args.task ?? '').trim();
+              const allowedServers = Array.isArray(args.servers)
+                ? args.servers.map((s) => String(s))
+                : undefined;
+              const trace: ToolCallTrace = {
+                id: tc.id,
+                serverId: 'subagent',
+                serverLabel: 'Alt Ajan',
+                toolName: 'delegate_task',
+                risk: 'read',
+                args,
+                status: 'running',
+                startedAt,
+                actorModel: effectiveSubagentModel,
+                subagentRole: role,
+              };
+              toolCallsTrace.push(trace);
+              emit({ type: 'tool_start', toolCall: trace });
+
+              try {
+                const summary = await this.runSubagentTask({
+                  parentToolCallId: trace.id,
+                  role,
+                  task: taskText,
+                  allowedServerIds: allowedServers,
+                  subagentModel: effectiveSubagentModel,
+                  serversInfo,
+                  signal: abortController.signal,
+                  emit,
+                  toolCallsTrace,
+                });
+                trace.status = 'completed';
+                trace.result = summary;
+                trace.durationMs = Date.now() - startedAtMs;
+                emit({
+                  type: 'tool_result',
+                  toolCallId: trace.id,
+                  status: 'completed',
+                  result: summary,
+                  durationMs: trace.durationMs,
+                });
+                messages.push({ role: 'tool', tool_call_id: tc.id, content: summary });
+              } catch (err) {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                trace.status = 'error';
+                trace.error = errMsg;
+                trace.durationMs = Date.now() - startedAtMs;
+                emit({
+                  type: 'tool_result',
+                  toolCallId: trace.id,
+                  status: 'error',
+                  error: errMsg,
+                  durationMs: trace.durationMs,
+                });
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: tc.id,
+                  content: `Alt ajan hatası (${role}): ${errMsg}`,
+                });
+              }
+              continue;
             }
 
             if (fullName === 'assistant__search_notes') {

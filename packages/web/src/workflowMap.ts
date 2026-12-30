@@ -1,4 +1,5 @@
 import type {
+  AgentMode,
   ApprovalMode,
   ChatMessage,
   LlmProvider,
@@ -42,7 +43,7 @@ export interface MapToolNode {
   id: string;
   label: string;
   subtitle: string;
-  wing: 'left' | 'right' | 'top';
+  wing: 'left' | 'right' | 'top' | 'bottom';
   x: number;
   y: number;
   width: number;
@@ -66,8 +67,18 @@ export interface MapToolNode {
   isMostRecent: boolean;
 }
 
+export interface MapSubagentEdge {
+  id: string;
+  targetNodeId: string;
+  curvePath: string;
+  status: MapNodeStatus;
+  callCount: number;
+}
+
 export interface MapGraphSnapshot {
   nodes: MapToolNode[];
+  subagentEdges?: MapSubagentEdge[];
+  orchestratorMode?: boolean;
   orderedCalls: ToolCallTrace[];
   activeRunningCount: number;
   completedCount: number;
@@ -107,6 +118,7 @@ const DEFAULT_LABELS: Record<string, { label: string; subtitle: string }> = {
   memory: { label: 'Hafıza & Notlar', subtitle: 'Kalıcı bilgi tabanı' },
   model: { label: 'Aktif Model', subtitle: 'LLM çıkarım motoru' },
   guard: { label: 'Onay & Etkileşim', subtitle: 'İzin kontrolü & soru' },
+  subagent: { label: 'Alt Ajanlar', subtitle: 'Paralel alt model' },
 };
 
 const MEMORY_TOOLS = new Set(['search_notes', 'save_note', 'delete_note']);
@@ -332,6 +344,12 @@ export function summarizeToolCall(tc: ToolCallTrace): string {
     if (win) return truncate(win);
   }
 
+  if (server === 'subagent' || (server === 'assistant' && tool === 'delegate_task')) {
+    const role = tc.subagentRole || pickArgString(args, ['role']) || 'Alt Ajan';
+    const task = pickArgString(args, ['task']);
+    return truncate(task ? `${role}: ${task}` : role);
+  }
+
   if (server === 'assistant') {
     const title = pickArgString(args, ['title', 'question', 'query']);
     if (tool === 'save_note') return truncate(title ? `Not kaydet: ${title}` : 'Kalıcı not kaydediliyor');
@@ -521,7 +539,11 @@ export function createDemoToolCalls(): ToolCallTrace[] {
 }
 
 function mapToolCallToNodeId(tc: ToolCallTrace): string {
+  if (tc.serverId === 'subagent') {
+    return 'subagent';
+  }
   if (tc.serverId === 'assistant') {
+    if (tc.toolName === 'delegate_task') return 'subagent';
     if (MEMORY_TOOLS.has(tc.toolName)) return 'memory';
     return 'guard';
   }
@@ -547,7 +569,7 @@ function computeNodeStatus(
 
 function resolveWingCurve(
   hubCenter: MapPoint,
-  wing: 'left' | 'right' | 'top',
+  wing: 'left' | 'right' | 'top' | 'bottom',
   portX: number,
   portY: number,
   index: number,
@@ -555,6 +577,22 @@ function resolveWingCurve(
 ): { hubPortX: number; hubPortY: number; curvePath: string; labelPoint: MapPoint } {
   const safeCount = Math.max(1, count);
   const spreadRatio = safeCount === 1 ? 0 : (index / (safeCount - 1)) * 2 - 1; // [-1, 1]
+
+  if (wing === 'bottom') {
+    const hubPortX = Math.round(hubCenter.x);
+    const hubPortY = Math.round(hubCenter.y + HUB_RADIUS);
+    const p0: MapPoint = { x: hubPortX, y: hubPortY };
+    const p3: MapPoint = { x: portX, y: portY };
+    const midY = (p0.y + p3.y) / 2;
+    const p1: MapPoint = { x: p0.x, y: midY };
+    const p2: MapPoint = { x: p3.x, y: midY };
+    return {
+      hubPortX,
+      hubPortY,
+      curvePath: `M ${p0.x} ${p0.y} C ${Math.round(p1.x)} ${Math.round(p1.y)}, ${Math.round(p2.x)} ${Math.round(p2.y)}, ${p3.x} ${p3.y}`,
+      labelPoint: cubicBezierPoint(p0, p1, p2, p3, 0.5),
+    };
+  }
 
   if (wing === 'top') {
     const angle = -Math.PI / 2 + spreadRatio * 0.56;
@@ -606,6 +644,8 @@ export function buildWorkflowMapSnapshot(params: {
   calls: ToolCallTrace[];
   activeProvider: LlmProvider;
   activeModel: string;
+  agentMode?: AgentMode;
+  subagentModel?: string;
   approvalMode: ApprovalMode;
   isBusy: boolean;
   isStreamingText: boolean;
@@ -618,6 +658,8 @@ export function buildWorkflowMapSnapshot(params: {
     calls,
     activeProvider,
     activeModel,
+    agentMode = 'single',
+    subagentModel = '',
     approvalMode,
     isBusy,
     isStreamingText,
@@ -625,6 +667,11 @@ export function buildWorkflowMapSnapshot(params: {
     activeNotesCount,
     hasError = false,
   } = params;
+
+  const isOrchestratorMode =
+    (agentMode === 'orchestrator' && activeProvider === 'litellm') ||
+    calls.some((c) => mapToolCallToNodeId(c) === 'subagent');
+  const effectiveSubModel = subagentModel.trim() || activeModel || 'Alt Model';
 
   const serverById = new Map<string, McpServerInfo>();
   for (const s of servers) {
@@ -645,7 +692,7 @@ export function buildWorkflowMapSnapshot(params: {
   // Determine left & right wing node IDs (preserve stable curated ordering, append extras)
   const leftIds: string[] = [];
   const rightIds: string[] = [];
-  const placed = new Set<string>(['memory', 'model', 'guard', 'assistant']);
+  const placed = new Set<string>(['memory', 'model', 'guard', 'assistant', 'subagent']);
 
   for (const id of LEFT_WING_IDS) {
     if (serverById.has(id) || callsByNode.has(id)) {
@@ -689,11 +736,17 @@ export function buildWorkflowMapSnapshot(params: {
     rightIds.length > 0 ? rightIds.length * rightHeight + (rightIds.length - 1) * rightGap : 0;
   const leftStackHeight =
     leftIds.length > 0 ? leftIds.length * leftHeight + (leftIds.length - 1) * leftGap : 0;
-  const canvasHeight = Math.max(MAP_CANVAS_HEIGHT, Math.max(rightStackHeight, leftStackHeight) + 230);
+  const baseCanvasHeight = Math.max(
+    MAP_CANVAS_HEIGHT,
+    Math.max(rightStackHeight, leftStackHeight) + 230,
+  );
   const hubCenter: MapPoint = {
     x: HUB_CENTER.x,
-    y: canvasHeight > MAP_CANVAS_HEIGHT ? Math.round(canvasHeight / 2 + 45) : HUB_CENTER.y,
+    y: baseCanvasHeight > MAP_CANVAS_HEIGHT ? Math.round(baseCanvasHeight / 2 + 45) : HUB_CENTER.y,
   };
+  const canvasHeight = isOrchestratorMode
+    ? Math.max(baseCanvasHeight, hubCenter.y + 275)
+    : baseCanvasHeight;
 
   const activeRunningCount = calls.filter((c) => c.status === 'running').length;
   const completedCount = calls.filter((c) => c.status === 'completed').length;
@@ -747,7 +800,12 @@ export function buildWorkflowMapSnapshot(params: {
       id: 'model',
       x: 620,
       y: 96,
-      label: activeProvider === 'copilot' ? 'Copilot Model' : 'LiteLLM Model',
+      label:
+        activeProvider === 'copilot'
+          ? 'Copilot Model'
+          : isOrchestratorMode
+            ? 'Üst Model'
+            : 'LiteLLM Model',
       subtitle: truncate(activeModel || 'Varsayılan model', 24),
       status:
         llmPhase === 'waiting_approval'
@@ -908,8 +966,105 @@ export function buildWorkflowMapSnapshot(params: {
   pushWing(leftIds, 'left', leftHeight, leftGap);
   pushWing(rightIds, 'right', rightHeight, rightGap);
 
+  const subagentEdges: MapSubagentEdge[] = [];
+  if (isOrchestratorMode) {
+    const subCalls = callsByNode.get('subagent') ?? [];
+    const runningSubagents = subCalls.filter((c) => c.status === 'running').length;
+    const activeSub = subCalls.find((c) => c.status === 'running') ?? null;
+    const lastSub = subCalls.length > 0 ? subCalls[subCalls.length - 1] : null;
+    const focusSub = activeSub ?? lastSub;
+    const subW = 248;
+    const subH = 70;
+    const subX = hubCenter.x;
+    const subY = hubCenter.y + 205;
+    const subPortX = subX;
+    const subPortY = subY - subH / 2;
+    const subCurve = resolveWingCurve(hubCenter, 'bottom', subPortX, subPortY, 0, 1);
+
+    const subStatus = computeNodeStatus(subCalls, true, true);
+    nodes.push({
+      id: 'subagent',
+      label: DEFAULT_LABELS.subagent.label,
+      subtitle:
+        runningSubagents > 0
+          ? `${runningSubagents} paralel · ${truncate(effectiveSubModel, 18)}`
+          : truncate(effectiveSubModel, 24),
+      wing: 'bottom',
+      x: subX,
+      y: subY,
+      width: subW,
+      height: subH,
+      portX: subPortX,
+      portY: subPortY,
+      ...subCurve,
+      status: subStatus,
+      available: true,
+      enabled: true,
+      toolCount: subCalls.length,
+      calls: subCalls,
+      activeCall: activeSub,
+      lastCall: lastSub,
+      summary: focusSub ? summarizeToolCall(focusSub) : '',
+      totalDurationMs: subCalls.reduce((sum, c) => sum + (c.durationMs ?? 0), 0),
+      isMostRecent: mostRecentNodeId === 'subagent',
+    });
+
+    const childByTarget = new Map<string, ToolCallTrace[]>();
+    for (const c of calls) {
+      if (!c.parentToolCallId) continue;
+      const targetId = mapToolCallToNodeId(c);
+      if (targetId === 'subagent') continue;
+      const list = childByTarget.get(targetId) ?? [];
+      list.push(c);
+      childByTarget.set(targetId, list);
+    }
+
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    for (const [targetId, targetCalls] of childByTarget.entries()) {
+      const targetNode = nodeById.get(targetId);
+      if (!targetNode) continue;
+      const startX =
+        targetNode.wing === 'left'
+          ? subX - subW / 2
+          : targetNode.wing === 'right'
+            ? subX + subW / 2
+            : subX;
+      const startY = targetNode.wing === 'top' ? subY - subH / 2 : subY;
+      const endX = targetNode.portX;
+      const endY = targetNode.portY;
+      const cpX1 =
+        targetNode.wing === 'left'
+          ? startX - 90
+          : targetNode.wing === 'right'
+            ? startX + 90
+            : startX;
+      const cpY1 = startY;
+      const cpX2 =
+        targetNode.wing === 'left'
+          ? endX + 90
+          : targetNode.wing === 'right'
+            ? endX - 90
+            : endX;
+      const cpY2 = endY;
+      const status: MapNodeStatus = targetCalls.some((c) => c.status === 'running')
+        ? 'running'
+        : targetCalls.some((c) => c.status === 'error')
+          ? 'error'
+          : 'completed';
+      subagentEdges.push({
+        id: `subedge-${targetId}`,
+        targetNodeId: targetId,
+        curvePath: `M ${Math.round(startX)} ${Math.round(startY)} C ${Math.round(cpX1)} ${Math.round(cpY1)}, ${Math.round(cpX2)} ${Math.round(cpY2)}, ${Math.round(endX)} ${Math.round(endY)}`,
+        status,
+        callCount: targetCalls.length,
+      });
+    }
+  }
+
   return {
     nodes,
+    subagentEdges,
+    orchestratorMode: isOrchestratorMode,
     orderedCalls: calls,
     activeRunningCount,
     completedCount,
