@@ -96,6 +96,50 @@ test('summarizeToolCall creates concise Turkish summaries and truncates long val
     summarizeToolCall(makeCall('6', 'custom', 'sync_cache_items', 'completed', {})),
     'sync cache items',
   );
+  assert.equal(
+    summarizeToolCall(makeCall('7', 'browser', 'wait_for', 'running', { selector: '#grid' })),
+    'Bekle: #grid',
+  );
+  assert.equal(
+    summarizeToolCall(makeCall('8', 'browser', 'scroll', 'running', { direction: 'bottom' })),
+    'Sona in',
+  );
+  assert.equal(
+    summarizeToolCall(
+      makeCall('9', 'browser', 'batch_actions', 'running', {
+        actions: [{ action: 'fill' }, { action: 'click' }],
+      }),
+    ),
+    'Toplu işlem (2 adım)',
+  );
+  assert.equal(
+    summarizeToolCall(
+      makeCall('10', 'desktop', 'launch_app', 'running', { target: 'im:<sip:ali@sirket.com>' }),
+    ),
+    'Aç: im:<sip:ali@sirket.com>',
+  );
+  assert.equal(
+    summarizeToolCall(
+      makeCall('11', 'desktop', 'wait_for_window', 'running', { title_contains: 'Skype' }),
+    ),
+    'Bekle: Skype',
+  );
+  assert.equal(
+    summarizeToolCall(makeCall('12', 'desktop', 'send_keys', 'completed', { keys: 'Ctrl+S' })),
+    'Tuş: Ctrl+S',
+  );
+  assert.equal(
+    summarizeToolCall(makeCall('13', 'desktop', 'scroll', 'completed', { direction: 'up' })),
+    'Yukarı kaydır',
+  );
+  assert.equal(
+    summarizeToolCall(
+      makeCall('14', 'desktop', 'batch_actions', 'completed', {
+        actions: [{ action: 'focus_window' }, { action: 'type_text' }, { action: 'send_keys' }],
+      }),
+    ),
+    'Toplu işlem (3 adım)',
+  );
 });
 
 test('cubicBezierPoint accurately evaluates start, midpoint, and end coordinates', () => {

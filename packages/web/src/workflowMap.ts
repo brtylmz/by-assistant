@@ -261,18 +261,74 @@ export function summarizeToolCall(tc: ToolCallTrace): string {
   }
 
   if (server === 'browser') {
-    const url = pickArgString(args, ['url']);
+    const url = pickArgString(args, ['url', 'url_contains']);
     const ref = pickArgString(args, ['ref', 'selector', 'text']);
+    const filter = pickArgString(args, ['filter_text']);
     if (tool === 'open_page' && url) return truncate(url);
-    if (tool === 'get_page_snapshot') return truncate('Sayfa elemanları taranıyor');
+    if (tool === 'get_page_snapshot') {
+      return truncate(filter ? `Tarama: ${filter}` : 'Sayfa elemanları taranıyor');
+    }
+    if (tool === 'wait_for') {
+      const target = pickArgString(args, ['selector', 'text', 'url_contains']);
+      return truncate(target ? `Bekle: ${target}` : 'Sayfa koşulu bekleniyor');
+    }
+    if (tool === 'scroll') {
+      const dir = pickArgString(args, ['direction']);
+      const labels: Record<string, string> = {
+        down: 'Aşağı kaydır',
+        up: 'Yukarı kaydır',
+        top: 'Başa dön',
+        bottom: 'Sona in',
+      };
+      return truncate(labels[dir ?? ''] ?? 'Sayfa kaydırılıyor');
+    }
+    if (tool === 'batch_actions') {
+      const count = Array.isArray(args.actions) ? args.actions.length : 0;
+      return truncate(count > 0 ? `Toplu işlem (${count} adım)` : 'Toplu tarayıcı işlemi');
+    }
     if (tool === 'click' && ref) return truncate(`Tıkla: ${ref}`);
     if (tool === 'fill' && ref) return truncate(`Doldur: ${ref}`);
     if (url) return truncate(url);
   }
 
   if (server === 'desktop') {
-    const win = pickArgString(args, ['windowTitle', 'title', 'hwnd', 'name', 'text']);
+    const win = pickArgString(args, ['windowTitle', 'title', 'title_contains', 'process_name', 'hwnd', 'name_contains', 'name', 'text']);
     if (tool === 'list_windows') return truncate('Pencereler listeleniyor');
+    if (tool === 'launch_app') {
+      const target = pickArgString(args, ['target']);
+      return truncate(target ? `Aç: ${target}` : 'Uygulama başlatılıyor');
+    }
+    if (tool === 'wait_for_window') {
+      const target = pickArgString(args, ['title_contains', 'process_name']);
+      return truncate(target ? `Bekle: ${target}` : 'Pencere bekleniyor');
+    }
+    if (tool === 'inspect_window') {
+      const filter = pickArgString(args, ['filter_text']);
+      const target = pickArgString(args, ['title_contains', 'process_name', 'hwnd']);
+      if (filter) return truncate(`İncele: ${filter}`);
+      return truncate(target ? `İncele: ${target}` : 'Pencere inceleniyor');
+    }
+    if (tool === 'focus_window') return truncate(win ? `Odakla: ${win}` : 'Pencere öne getiriliyor');
+    if (tool === 'click_element') {
+      const el = pickArgString(args, ['name_contains', 'automation_id', 'control_type']);
+      return truncate(el ? `Tıkla: ${el}` : 'Masaüstü tıklaması');
+    }
+    if (tool === 'type_text') {
+      const txt = pickArgString(args, ['text']);
+      return truncate(txt ? `Yaz: ${txt}` : 'Metin yazılıyor');
+    }
+    if (tool === 'send_keys') {
+      const keys = pickArgString(args, ['keys']);
+      return truncate(keys ? `Tuş: ${keys}` : 'Kısayol gönderiliyor');
+    }
+    if (tool === 'scroll') {
+      const dir = pickArgString(args, ['direction']);
+      return truncate(dir === 'up' ? 'Yukarı kaydır' : 'Aşağı kaydır');
+    }
+    if (tool === 'batch_actions') {
+      const count = Array.isArray(args.actions) ? args.actions.length : 0;
+      return truncate(count > 0 ? `Toplu işlem (${count} adım)` : 'Toplu masaüstü işlemi');
+    }
     if (win) return truncate(win);
   }
 

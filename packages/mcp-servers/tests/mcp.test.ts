@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import type { ChildProcess } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { BrowserContext, Page } from 'playwright-core';
 import {
+  BrowserSessionManager,
+  capturePageSnapshot,
+  createBrowserServer,
   detectBrowserExecutable,
   resolveBrowserConfig,
 } from '../src/browser/index.js';
@@ -18,7 +26,12 @@ import {
   parseFlyrcToken,
 } from '../src/concourse/index.js';
 import { toConfluenceStorageHtml } from '../src/confluence/index.js';
-import { buildDesktopPowerShellScript } from '../src/desktop/index.js';
+import {
+  buildDesktopPowerShellScript,
+  buildDesktopWorkerScript,
+  DESKTOP_PROTOCOL_PREFIX,
+  DesktopWorkerClient,
+} from '../src/desktop/index.js';
 import { validateReadOnlyInfluxQL } from '../src/influxdb/index.js';
 import {
   buildOutlookPowerShellScript,
@@ -131,8 +144,8 @@ test('all 11 built-in MCP servers complete stdio handshake and listTools()', asy
     ['influxdb', ['list_instances', 'list_databases', 'show_measurements', 'show_schema', 'query_metrics']],
     ['terminal', ['get_environment_info', 'run_command']],
     ['outlook', ['get_mailbox_info', 'list_folders', 'search_emails', 'get_email']],
-    ['browser', ['list_tabs', 'select_tab', 'open_page', 'get_page_snapshot', 'get_page_text', 'take_screenshot', 'get_console_errors', 'click', 'fill', 'select_option', 'press_key', 'close_browser']],
-    ['desktop', ['list_windows', 'inspect_window', 'capture_screenshot', 'focus_window', 'click_element', 'type_text', 'send_keys']],
+    ['browser', ['list_tabs', 'select_tab', 'open_page', 'get_page_snapshot', 'get_page_text', 'take_screenshot', 'get_console_errors', 'wait_for', 'scroll', 'click', 'fill', 'select_option', 'press_key', 'batch_actions', 'close_browser']],
+    ['desktop', ['list_windows', 'wait_for_window', 'inspect_window', 'capture_screenshot', 'launch_app', 'focus_window', 'click_element', 'type_text', 'send_keys', 'scroll', 'batch_actions']],
   ];
 
   for (const [folder, toolNames] of expected) {
@@ -754,20 +767,44 @@ test('browser MCP helpers detect Chrome/Edge executables and resolve config', ()
   assert.equal(cfg.headless, true);
 });
 
-test('desktop MCP helpers generate Windows UI Automation & Win32 PowerShell scripts', () => {
+test('desktop MCP helpers generate PowerShell 5.1 & C# 5 warm worker and Win32/UIA engine scripts', () => {
+  const workerScript = buildDesktopWorkerScript();
+  assert.match(workerScript, /WindowsBase/);
+  assert.match(workerScript, /UIAutomationClient/);
+  assert.match(workerScript, /SetProcessDpiAwarenessContext/);
+  assert.match(workerScript, /AttachThreadInput/);
+  assert.match(workerScript, /AllowSetForegroundWindow/);
+  assert.match(workerScript, /SetForegroundWindow/);
+  assert.match(workerScript, /CacheRequest/);
+  assert.match(workerScript, /SendKeyCombo/);
+  assert.match(workerScript, /ScrollWheel/);
+  assert.match(workerScript, /launch_app/);
+  assert.match(workerScript, /wait_for_window/);
+  assert.match(workerScript, /batch_actions/);
+  assert.match(workerScript, /__BY_DESK__/);
+  assert.match(workerScript, /OpenStandardInput/);
+  assert.match(workerScript, /OpenStandardOutput/);
+  // Ensure pure C# 5 (no `out var`)
+  assert.equal(/\bout\s+var\b/.test(workerScript), false);
+
   for (const action of [
     'list_windows',
+    'wait_for_window',
     'inspect_window',
+    'launch_app',
     'focus_window',
     'click_element',
     'type_text',
     'send_keys',
+    'scroll',
     'capture_screenshot',
+    'batch_actions',
   ] as const) {
     const script = buildDesktopPowerShellScript(action);
-    assert.match(script, /\[System\.Text\.Encoding\]::UTF8/);
+    assert.match(script, /UTF8Encoding/);
     assert.match(script, /UIAutomationClient/);
     assert.match(script, /SetForegroundWindow/);
+    assert.match(script, new RegExp(`Invoke-DesktopAction -action '${action}'`));
   }
 
   assert.match(buildDesktopPowerShellScript('click_element'), /mouse_event/);
@@ -1279,5 +1316,399 @@ test('OpenSearch, InfluxDB and Concourse MCP servers support multiple configured
     await fs.rm(tmpDir, { recursive: true, force: true });
     await new Promise<void>((resolve) => serverA.close(() => resolve()));
     await new Promise<void>((resolve) => serverB.close(() => resolve()));
+  }
+});
+
+function createMockWorkerProcess(options?: { hangOnAction?: string }) {
+  const proc = new EventEmitter() as ChildProcess & {
+    exitCode: number | null;
+    killed: boolean;
+    stdin: PassThrough;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    kill: () => boolean;
+  };
+  proc.exitCode = null;
+  proc.killed = false;
+  proc.stdin = new PassThrough();
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  proc.kill = () => {
+    proc.killed = true;
+    proc.exitCode = 0;
+    queueMicrotask(() => proc.emit('close', 0));
+    return true;
+  };
+
+  let inBuf = '';
+  proc.stdin.on('data', (chunk: Buffer) => {
+    inBuf += chunk.toString('utf8');
+    let nl = inBuf.indexOf('\n');
+    while (nl !== -1) {
+      const line = inBuf.slice(0, nl).trim();
+      inBuf = inBuf.slice(nl + 1);
+      nl = inBuf.indexOf('\n');
+      if (!line) continue;
+      const req = JSON.parse(line) as { id: string; action: string; params: Record<string, unknown> };
+      if (options?.hangOnAction && req.action === options.hangOnAction) {
+        // Simulate a wedged PowerShell UIA call
+        continue;
+      }
+      proc.stdout.write('stray non-protocol stdout line\n');
+      proc.stdout.write(
+        `${DESKTOP_PROTOCOL_PREFIX}${JSON.stringify({
+          id: req.id,
+          ok: true,
+          data: { echoedAction: req.action, echoedParams: req.params },
+        })}\n`,
+      );
+    }
+  });
+
+  queueMicrotask(() => {
+    proc.stdout.write('PowerShell banner noise\n');
+    proc.stdout.write(`${DESKTOP_PROTOCOL_PREFIX}${JSON.stringify({ ready: true, pid: 1234 })}\n`);
+  });
+
+  return proc;
+}
+
+test('DesktopWorkerClient reuses warm worker, ignores stray stdout, recovers from timeout, and closes cleanly', async () => {
+  let spawnCount = 0;
+  let cleanupCount = 0;
+
+  const client = new DesktopWorkerClient({
+    startupTimeoutMs: 2_000,
+    spawnFactory: async () => {
+      spawnCount += 1;
+      const child =
+        spawnCount === 1
+          ? createMockWorkerProcess({ hangOnAction: 'inspect_window' })
+          : createMockWorkerProcess();
+      return {
+        child,
+        cleanup: async () => {
+          cleanupCount += 1;
+        },
+      };
+    },
+  });
+
+  const r1 = await client.call<{ echoedAction: string }>('list_windows', {});
+  const r2 = await client.call<{ echoedAction: string }>('focus_window', { hwnd: 42 });
+  const r3 = await client.call<{ echoedAction: string }>('scroll', { direction: 'down' });
+  assert.equal(r1.echoedAction, 'list_windows');
+  assert.equal(r2.echoedAction, 'focus_window');
+  assert.equal(r3.echoedAction, 'scroll');
+  assert.equal(spawnCount, 1, 'warm worker must be reused across sequential calls');
+
+  // Force timeout on wedged worker
+  await assert.rejects(() => client.call('inspect_window', {}, 80), /zaman aşımına/);
+  assert.equal(cleanupCount, 1);
+
+  // Next call spawns a fresh worker transparently and succeeds
+  const r4 = await client.call<{ echoedAction: string }>('inspect_window', { hwnd: 42 });
+  assert.equal(r4.echoedAction, 'inspect_window');
+  assert.equal(spawnCount, 2);
+
+  await client.close();
+  assert.equal(cleanupCount, 2);
+});
+
+interface FakeEl {
+  tagName: string;
+  textContent: string;
+  disabled?: boolean;
+  value?: string;
+  attrs: Record<string, string>;
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  style: { display: string; visibility: string; opacity: string };
+  shadowRoot?: FakeRoot;
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, val: string): void;
+  removeAttribute(name: string): void;
+  getBoundingClientRect(): FakeEl['rect'];
+}
+
+interface FakeRoot {
+  querySelectorAll(sel: string): FakeEl[];
+}
+
+test('capturePageSnapshot reads before writing refs, clears stale refs, prioritizes viewport, filters, and traverses Shadow DOM', async () => {
+  const opsLog: string[] = [];
+  const makeEl = (
+    id: string,
+    tagName: string,
+    textContent: string,
+    top: number,
+    attrs: Record<string, string> = {},
+    shadowRoot?: FakeRoot,
+  ): FakeEl => ({
+    tagName,
+    textContent,
+    attrs: { ...attrs },
+    rect: { left: 10, top, right: 110, bottom: top + 30, width: 100, height: 30 },
+    style: { display: 'block', visibility: 'visible', opacity: '1' },
+    shadowRoot,
+    getAttribute(name) {
+      opsLog.push(`read:attr:${id}:${name}`);
+      return this.attrs[name] ?? null;
+    },
+    setAttribute(name, val) {
+      opsLog.push(`write:set:${id}:${name}`);
+      this.attrs[name] = val;
+    },
+    removeAttribute(name) {
+      opsLog.push(`write:rm:${id}:${name}`);
+      delete this.attrs[name];
+    },
+    getBoundingClientRect() {
+      opsLog.push(`read:rect:${id}`);
+      return this.rect;
+    },
+  });
+
+  const shadowBtn = makeEl('shadow-save', 'BUTTON', 'Kaydet Shadow', 120);
+  const shadowRoot: FakeRoot = {
+    querySelectorAll(sel: string) {
+      if (sel === '*') return [shadowBtn];
+      if (sel === '[data-by-ref]') return shadowBtn.attrs['data-by-ref'] ? [shadowBtn] : [];
+      return [shadowBtn];
+    },
+  };
+
+  const offscreenBtn = makeEl('off', 'BUTTON', 'Alt Kaydet', 1200, { 'data-by-ref': 'e99' });
+  const viewportBtn = makeEl('vp', 'BUTTON', 'Üst Kaydet', 50);
+  const hostEl = makeEl('host', 'DIV', '', 0, {}, shadowRoot);
+  const docEls = [offscreenBtn, viewportBtn, hostEl];
+
+  const fakeDoc = {
+    body: { innerText: 'Örnek sayfa içeriği' },
+    querySelectorAll(sel: string) {
+      if (sel === '*') return docEls;
+      if (sel === '[data-by-ref]') return docEls.filter((e) => e.attrs['data-by-ref']);
+      return [offscreenBtn, viewportBtn];
+    },
+  };
+
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g.document;
+  const prevStyle = g.getComputedStyle;
+  const prevW = g.innerWidth;
+  const prevH = g.innerHeight;
+
+  const mockPage = {
+    url: () => 'https://corp.local/form',
+    title: async () => 'Corp Form',
+    evaluate: async (fn: (arg: unknown) => unknown, arg?: unknown) => {
+      g.document = fakeDoc;
+      g.innerWidth = 1280;
+      g.innerHeight = 720;
+      g.getComputedStyle = (el: FakeEl) => {
+        opsLog.push(`read:style:${el.textContent}`);
+        return el.style;
+      };
+      try {
+        return fn(arg);
+      } finally {
+        if (prevDoc === undefined) delete g.document;
+        else g.document = prevDoc;
+        if (prevStyle === undefined) delete g.getComputedStyle;
+        else g.getComputedStyle = prevStyle;
+        if (prevW === undefined) delete g.innerWidth;
+        else g.innerWidth = prevW;
+        if (prevH === undefined) delete g.innerHeight;
+        else g.innerHeight = prevH;
+      }
+    },
+  } as unknown as Page;
+
+  const snap = await capturePageSnapshot(mockPage, { maxElements: 10 });
+  assert.equal(snap.elementCount, 3);
+  assert.deepEqual(
+    snap.interactiveElements.map((e) => ({ ref: e.ref, text: e.text, inViewport: e.inViewport })),
+    [
+      { ref: 'e1', text: 'Üst Kaydet', inViewport: true },
+      { ref: 'e2', text: 'Kaydet Shadow', inViewport: true },
+      { ref: 'e3', text: 'Alt Kaydet', inViewport: false },
+    ],
+  );
+  // Stale ref cleared and replaced
+  assert.equal(viewportBtn.attrs['data-by-ref'], 'e1');
+  assert.equal(shadowBtn.attrs['data-by-ref'], 'e2');
+  assert.equal(offscreenBtn.attrs['data-by-ref'], 'e3');
+
+  // Verify ALL reads happen before ANY write
+  const firstWriteIdx = opsLog.findIndex((op) => op.startsWith('write:'));
+  const lastReadIdx = opsLog.reduce((last, op, i) => (op.startsWith('read:') ? i : last), -1);
+  assert.ok(firstWriteIdx > lastReadIdx, `expected all reads before writes: ${opsLog.join(', ')}`);
+
+  // Verify viewportOnly & filterText
+  const vpOnly = await capturePageSnapshot(mockPage, { viewportOnly: true, filterText: 'shadow' });
+  assert.equal(vpOnly.elementCount, 1);
+  assert.equal(vpOnly.interactiveElements[0].text, 'Kaydet Shadow');
+  assert.equal(offscreenBtn.attrs['data-by-ref'], undefined);
+});
+
+test('BrowserSessionManager.listTabs fetches titles concurrently and survives hanging tab', async () => {
+  const mkPage = (url: string, titleFn: () => Promise<string>) =>
+    ({
+      url: () => url,
+      isClosed: () => false,
+      title: titleFn,
+      on: () => {},
+    }) as unknown as Page;
+
+  const p1 = mkPage('https://a.local', () => new Promise((r) => setTimeout(() => r('Tab A'), 120)));
+  const p2 = mkPage('https://b.local', () => new Promise((r) => setTimeout(() => r('Tab B'), 120)));
+  const pHang = mkPage('https://hang.local', () => new Promise(() => {}));
+
+  const mgr = new BrowserSessionManager();
+  (mgr as unknown as { context: BrowserContext }).context = {
+    pages: () => [p1, p2, pHang],
+  } as unknown as BrowserContext;
+
+  const started = Date.now();
+  const tabs = await mgr.listTabs();
+  const elapsed = Date.now() - started;
+
+  assert.equal(tabs.length, 3);
+  assert.equal(tabs[0].title, 'Tab A');
+  assert.equal(tabs[1].title, 'Tab B');
+  assert.equal(tabs[2].title, '');
+  assert.ok(elapsed < 2_200, `expected concurrent tab listing with timeout, took ${elapsed}ms`);
+});
+
+test('createBrowserServer open_page auto-snapshot, wait_for, scroll, and batch_actions work end-to-end with mock session', async () => {
+  const actionsTaken: string[] = [];
+  let currentUrl = 'about:blank';
+
+  const makeLocator = (desc: string) => ({
+    first() {
+      return this;
+    },
+    waitFor: async ({ state }: { state: string }) => {
+      actionsTaken.push(`waitFor:${desc}:${state}`);
+    },
+    fill: async (val: string) => {
+      actionsTaken.push(`fill:${desc}:${val}`);
+    },
+    press: async (key: string) => {
+      actionsTaken.push(`press:${desc}:${key}`);
+    },
+    click: async () => {
+      actionsTaken.push(`click:${desc}`);
+    },
+    dblclick: async () => {
+      actionsTaken.push(`dblclick:${desc}`);
+    },
+    selectOption: async (spec: Record<string, string>) => {
+      actionsTaken.push(`select:${desc}:${JSON.stringify(spec)}`);
+      return Object.values(spec);
+    },
+    scrollIntoViewIfNeeded: async () => {
+      actionsTaken.push(`scrollIntoView:${desc}`);
+    },
+  });
+
+  const mockPage = {
+    url: () => currentUrl,
+    title: async () => 'Mock Portal',
+    goto: async (url: string) => {
+      currentUrl = url;
+      actionsTaken.push(`goto:${url}`);
+      return { status: () => 200 };
+    },
+    locator: (sel: string) => makeLocator(sel),
+    getByText: (txt: string) => makeLocator(`text(${txt})`),
+    keyboard: {
+      press: async (key: string) => {
+        actionsTaken.push(`keyboard:${key}`);
+      },
+    },
+    waitForTimeout: async (ms: number) => {
+      actionsTaken.push(`sleep:${ms}`);
+    },
+    waitForURL: async (pred: (u: URL) => boolean) => {
+      assert.ok(pred(new URL(currentUrl)));
+      actionsTaken.push(`waitForURL:${currentUrl}`);
+    },
+    evaluate: async (_fn: unknown, opts?: { direction?: string }) => {
+      if (opts && 'direction' in opts) {
+        actionsTaken.push(`scroll:${opts.direction}`);
+        return { ok: true, scrollY: 700, scrollHeight: 2000, innerHeight: 800 };
+      }
+      return {
+        elements: [{ ref: 'e1', tag: 'input', disabled: false, inViewport: true }],
+        textExcerpt: 'Mock Portal İçerik',
+      };
+    },
+  } as unknown as Page;
+
+  const mockSession = {
+    getActivePage: async () => mockPage,
+    selectOrCreateTab: async () => mockPage,
+    listTabs: async () => [{ index: 0, title: 'Mock Portal', url: currentUrl, active: true }],
+    getErrors: () => [],
+    close: async () => ({ detachedOnly: false }),
+  } as unknown as BrowserSessionManager;
+
+  const server = createBrowserServer(mockSession);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-browser-client', version: '0.1.0' });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+  try {
+    const openRes = await client.callTool({
+      name: 'open_page',
+      arguments: { url: 'https://portal.company.local/login' },
+    });
+    const openJson = JSON.parse((openRes.content as Array<{ text: string }>)[0].text) as {
+      ok: boolean;
+      elementCount: number;
+      interactiveElements: Array<{ ref: string }>;
+    };
+    assert.equal(openJson.ok, true);
+    assert.equal(openJson.elementCount, 1);
+    assert.equal(openJson.interactiveElements[0].ref, 'e1');
+
+    const waitRes = await client.callTool({
+      name: 'wait_for',
+      arguments: { selector: '#dashboard' },
+    });
+    assert.equal(JSON.parse((waitRes.content as Array<{ text: string }>)[0].text).matched, 'selector:#dashboard');
+
+    const scrollRes = await client.callTool({
+      name: 'scroll',
+      arguments: { direction: 'bottom' },
+    });
+    assert.equal(JSON.parse((scrollRes.content as Array<{ text: string }>)[0].text).scrollY, 700);
+
+    const batchRes = await client.callTool({
+      name: 'batch_actions',
+      arguments: {
+        actions: [
+          { action: 'fill', ref: 'e1', value: 'admin' },
+          { action: 'click', text: 'Giriş' },
+          { action: 'wait_for', url_contains: 'portal.company.local' },
+          { action: 'press_key', key: 'Enter' },
+        ],
+        include_final_snapshot: true,
+      },
+    });
+    const batchJson = JSON.parse((batchRes.content as Array<{ text: string }>)[0].text) as {
+      ok: boolean;
+      completedCount: number;
+      snapshot: { elementCount: number };
+    };
+    assert.equal(batchJson.ok, true);
+    assert.equal(batchJson.completedCount, 4);
+    assert.equal(batchJson.snapshot.elementCount, 1);
+    assert.ok(actionsTaken.includes('fill:[data-by-ref="e1"]:admin'));
+    assert.ok(actionsTaken.includes('click:text(Giriş)'));
+    assert.ok(actionsTaken.includes('keyboard:Enter'));
+  } finally {
+    await client.close();
+    await server.close();
   }
 });
